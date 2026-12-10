@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": false,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "baseUrl": ".",
+    "paths": {
+      "@splat-tools/contracts": ["packages/contracts/src/index.ts"],
+      "@splat-tools/io": ["packages/io/src/index.ts"],
+      "@splat-tools/viewer": ["packages/viewer/src/index.ts"],
+      "@splat-tools/merge": ["tools/merge/src/index.ts"],
+      "@splat-tools/flight": ["tools/flight/src/index.ts"],
+      "@splat-tools/inspect": ["tools/inspect/src/index.ts"]
+    }
+  }
+}

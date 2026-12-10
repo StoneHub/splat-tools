@@ -1,0 +1,36 @@
+import { defineConfig } from 'vite';
+import { resolve } from 'node:path';
+
+const root = resolve(__dirname, '../..');
+
+export default defineConfig({
+  root: __dirname,
+  resolve: {
+    alias: {
+      '@splat-tools/contracts': resolve(root, 'packages/contracts/src/index.ts'),
+      '@splat-tools/io': resolve(root, 'packages/io/src/index.ts'),
+      '@splat-tools/viewer': resolve(root, 'packages/viewer/src/index.ts'),
+      '@splat-tools/merge': resolve(root, 'tools/merge/src/index.ts'),
+      '@splat-tools/flight': resolve(root, 'tools/flight/src/index.ts'),
+      '@splat-tools/inspect': resolve(root, 'tools/inspect/src/index.ts')
+    }
+  },
+  build: {
+    outDir: resolve(__dirname, 'dist'),
+    emptyOutDir: true,
+    target: 'es2022',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/tools/merge/')) return 'tool-merge';
+          if (id.includes('/tools/flight/')) return 'tool-flight';
+          if (id.includes('/tools/inspect/')) return 'tool-inspect';
+          if (id.includes('/packages/viewer/')) return 'pkg-viewer';
+          if (id.includes('/packages/io/')) return 'pkg-io';
+          if (id.includes('/packages/contracts/')) return 'pkg-contracts';
+          return undefined;
+        }
+      }
+    }
+  }
+});

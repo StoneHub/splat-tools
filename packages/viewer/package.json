@@ -1,0 +1,12 @@
+{
+  "name": "@splat-tools/viewer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@splat-tools/contracts": "*",
+    "@splat-tools/io": "*"
+  }
+}
