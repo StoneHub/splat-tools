@@ -91,7 +91,7 @@ code { font-family: var(--mo); font-size: 12px; }
 
 /* Tool cards */
 .tool-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-.tool-card, .card, .site-card {
+.tool-card, .card {
   border-radius: 14px; background: var(--panel); border: 1px solid var(--b);
   box-shadow: var(--sh), 0 12px 32px #00000052; color: var(--tx);
 }
@@ -112,53 +112,6 @@ code { font-family: var(--mo); font-size: 12px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
 .tool-card .card-head strong { font: 700 14px var(--mo); letter-spacing: -.02em; }
 .tool-spec { margin: 0; color: var(--mu); line-height: 1.45; }
-
-/* Splats for Mac visual strip */
-.splats-showcase { display: flex; flex-direction: column; gap: 12px; }
-.section-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
-.section-bar h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
-.section-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.pill-cta, .pill-ghost {
-  display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border-radius: 999px;
-  font-size: 12px; font-weight: 550; transition: .15s;
-}
-.pill-cta { color: #e0f2fe; background: #0284c73d; border: 1px solid #38bdf87a; box-shadow: var(--sh); }
-.pill-cta:hover { background: #0284c766; border-color: var(--ac); color: #fff; }
-.pill-ghost { color: #cbd5e1; background: #ffffff0a; border: 1px solid var(--b); }
-.pill-ghost:hover { border-color: var(--bh); color: #fff; }
-
-.preview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.preview-tile {
-  position: relative; display: block; aspect-ratio: 16 / 10; border-radius: 13px; overflow: hidden;
-  border: 1px solid var(--b); background: #05070b; box-shadow: 0 10px 28px #0000006b;
-  transition: transform .22s ease-out, border-color .22s, box-shadow .22s;
-}
-.preview-tile img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform .35s ease-out; }
-.preview-tile::after {
-  content: ''; position: absolute; inset: 0; pointer-events: none;
-  background: linear-gradient(#ffffff0a, transparent 22%, transparent 48%, #05070ce0);
-}
-.preview-bar {
-  position: absolute; left: 10px; right: 10px; bottom: 9px; z-index: 1;
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  color: #f8fafc; font-size: 12px; font-weight: 550; text-shadow: 0 1px 6px #000;
-}
-.preview-tile:hover { transform: translateY(-2px); border-color: var(--bh); box-shadow: 0 16px 34px #0000008c, 0 0 0 1px #38bdf838; }
-.preview-tile:hover img { transform: scale(1.045); }
-.ext-arrow { color: var(--mu); transition: transform .18s, color .18s; }
-.preview-tile:hover .ext-arrow, .site-card:hover .ext-arrow { color: var(--ac); transform: translate(2px, -2px); }
-
-/* Prominent site links strip */
-.site-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.site-card { display: flex; align-items: center; gap: 11px; padding: 12px 14px; transition: .18s; }
-.site-card:hover { transform: translateY(-1px); border-color: var(--bh); background: #131c2dd9; }
-.site-icon {
-  width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; flex-shrink: 0;
-  color: var(--ac); background: #38bdf81a; border: 1px solid #38bdf838;
-}
-.site-meta { display: flex; flex-direction: column; gap: 1px; margin-right: auto; min-width: 0; }
-.site-meta strong { font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
-.site-tag { font-size: 11px; color: var(--mu); }
 
 /* Shared tool UI controls */
 button, .btn-file, .btn-link {
@@ -199,11 +152,11 @@ button.active, button.primary, .btn-file.primary { background: #0284c7; border-c
 .code-editor { width: 100%; padding: 10px; border-radius: 7px; border: 1px solid var(--b); background: #080c14; color: var(--tx); font: 12px/1.45 var(--mo); }
 
 @media (max-width: 960px) {
-  .merge-grid, .merge-stage, .tool-cards, .site-strip { grid-template-columns: 1fr; }
-  .preview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .merge-grid, .merge-stage { grid-template-columns: 1fr; }
+  .tool-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 520px) {
-  .preview-grid { grid-template-columns: 1fr; }
+  .tool-cards { grid-template-columns: 1fr; }
   .hub-bar { padding: 10px 12px; }
   .hub-main { padding: 14px 12px 28px; }
 }

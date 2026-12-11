@@ -10,17 +10,11 @@ declare global {
   }
 }
 
-const PREVIEWS = [
-  ['splats-mac', 800, 500, 'Splats for Mac'],
-  ['sr22-orbit', 800, 500, 'SR-22'],
-  ['bridge-flythrough', 720, 450, 'Belle View Bridge'],
-  ['bennetts-bald', 720, 450, "Bennett's Bald"]
-] as const;
-
 const SITES = [
-  ['monroes.space', '3D Gallery', '<circle cx="12" cy="12" r="8"/><ellipse cx="12" cy="12" rx="8" ry="3.2" transform="rotate(-24 12 12)"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/>'],
-  ['monroes.tech', 'Tech', '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 10l3 2.5L8 15M13 15h4"/>'],
-  ['monroes.info', 'Info', '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>']
+  'splatsviewer.com',
+  'monroes.space',
+  'monroes.tech',
+  'monroes.info'
 ] as const;
 
 const TOOLS = [
@@ -77,22 +71,10 @@ function renderHome(stage: HTMLElement): () => void {
       `<a class="tool-card" href="/${id}" data-route="${id}"><div class="tool-art"><svg viewBox="0 0 240 88" fill="none" aria-hidden="true">${svg}</svg></div><div class="tool-body"><div class="card-head"><strong>/${id}</strong><span class="badge">${badge}</span></div><p class="tool-spec">${spec}</p></div></a>`
   ).join('');
 
-  const previews = PREVIEWS.map(
-    ([slug, w, h, label]) =>
-      `<a class="preview-tile" href="https://splatsviewer.com" target="_blank" rel="noreferrer"><img src="/previews/${slug}.webp" width="${w}" height="${h}" alt="${label} Gaussian splat" decoding="async"/><span class="preview-bar"><span>${label}</span><span class="ext-arrow" aria-hidden="true">↗</span></span></a>`
-  ).join('');
-
-  const sites = SITES.map(
-    ([host, tag, icon]) =>
-      `<a class="site-card" href="https://${host}" target="_blank" rel="noreferrer"><span class="site-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${icon}</svg></span><span class="site-meta"><strong>${host}</strong><span class="site-tag">${tag}</span></span><span class="ext-arrow" aria-hidden="true">↗</span></a>`
-  ).join('');
-
   stage.innerHTML =
     `<section class="hub-home">` +
-    `<div class="hero"><h1>Splat Tools</h1><div class="hero-specs" aria-label="Supported formats"><code>.ply</code><span>·</span><code>.sog</code><span>·</span><code>.flight.json</code></div></div>` +
+    `<div class="hero"><h1>Splat Tools</h1><div class="hero-specs" aria-label="Supported formats"><code>.ply</code><span>·</span><code>.splat</code><span>·</span><code>.sog</code><span>·</span><code>.flight.json</code><span>·</span><code>.colliders.json</code></div></div>` +
     `<div class="tool-cards">${cards}</div>` +
-    `<section class="splats-showcase" aria-label="Splats for Mac"><div class="section-bar"><h2>Splats for Mac</h2><div class="section-actions"><a class="pill-cta" href="https://splatsviewer.com" target="_blank" rel="noreferrer">splatsviewer.com <span aria-hidden="true">↗</span></a><a class="pill-ghost" href="https://monroes.space" target="_blank" rel="noreferrer">monroes.space <span aria-hidden="true">↗</span></a></div></div><div class="preview-grid">${previews}</div></section>` +
-    `<nav class="site-strip" aria-label="Monroe sites">${sites}</nav>` +
     `</section>`;
   return () => {};
 }
@@ -100,7 +82,7 @@ function renderHome(stage: HTMLElement): () => void {
 function boot(): void {
   const root = document.getElementById('app')!;
   const netLinks = SITES.map(
-    ([host]) => `<a href="https://${host}" target="_blank" rel="noreferrer">${host}<span aria-hidden="true">↗</span></a>`
+    (host) => `<a href="https://${host}" target="_blank" rel="noreferrer">${host}<span aria-hidden="true">↗</span></a>`
   ).join('');
 
   root.innerHTML =
