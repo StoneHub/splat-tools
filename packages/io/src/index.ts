@@ -4,3 +4,4 @@ export * from './icp';
 export * from './plyStream';
 export * from './sog';
 export * from './synthetic';
+export * from './collisionHull';
