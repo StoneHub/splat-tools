@@ -6,6 +6,8 @@
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "dependencies": {
-    "@splat-tools/contracts": "*"
+    "@splat-tools/contracts": "*",
+    "@splat-tools/io": "*",
+    "three": "^0.187.0"
   }
 }
