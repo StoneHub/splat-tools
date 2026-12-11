@@ -60,7 +60,12 @@ const SAMPLE_COLLIDERS: ColliderDocumentV1 = {
   ]
 };
 
-export function mountFlightTool(container: HTMLElement): () => void {
+export interface FlightHostContext {
+  getTrayFiles: () => readonly File[];
+}
+
+export function mountFlightTool(container: HTMLElement, host?: FlightHostContext): () => void {
+  const trayColliderFile = host?.getTrayFiles().find((f) => /colliders.*\.json$/i.test(f.name) || f.name.endsWith('.colliders.json'));
   container.innerHTML = `
     <div class="tool-panel">
       <div class="card">
@@ -72,7 +77,10 @@ export function mountFlightTool(container: HTMLElement): () => void {
         <textarea class="code-editor" data-flight-json rows="12">${JSON.stringify(SAMPLE_FLIGHT, null, 2)}</textarea>
         <div class="card-head" style="margin-top:12px">
           <label class="muted"><code>colliders.json</code> (optional)</label>
-          <input type="file" accept=".json" data-collider-file />
+          <div class="btn-group">
+            ${trayColliderFile ? `<button type="button" class="btn-link" data-use-tray>Use Tray: ${trayColliderFile.name}</button>` : ''}
+            <input type="file" accept=".json" data-collider-file />
+          </div>
         </div>
         <textarea class="code-editor" data-collider-json rows="10">${JSON.stringify(SAMPLE_COLLIDERS, null, 2)}</textarea>
         <div class="btn-group" style="margin-top:10px">
@@ -87,6 +95,7 @@ export function mountFlightTool(container: HTMLElement): () => void {
   const flightTextarea = container.querySelector<HTMLTextAreaElement>('[data-flight-json]')!;
   const colliderTextarea = container.querySelector<HTMLTextAreaElement>('[data-collider-json]')!;
   const colliderFileInput = container.querySelector<HTMLInputElement>('[data-collider-file]')!;
+  const useTrayBtn = container.querySelector<HTMLButtonElement>('[data-use-tray]');
   const resultEl = container.querySelector<HTMLElement>('[data-result]')!;
   const validateBtn = container.querySelector<HTMLButtonElement>('[data-validate]')!;
 
@@ -150,12 +159,21 @@ export function mountFlightTool(container: HTMLElement): () => void {
     runValidation();
   };
 
+  const onUseTray = async () => {
+    const f = host?.getTrayFiles().find((x) => /colliders.*\.json$/i.test(x.name) || x.name.endsWith('.colliders.json'));
+    if (!f) return;
+    colliderTextarea.value = await f.text();
+    runValidation();
+  };
+
   validateBtn.addEventListener('click', runValidation);
   colliderFileInput.addEventListener('change', onFileChange);
+  useTrayBtn?.addEventListener('click', onUseTray);
   runValidation();
 
   return () => {
     validateBtn.removeEventListener('click', runValidation);
     colliderFileInput.removeEventListener('change', onFileChange);
+    useTrayBtn?.removeEventListener('click', onUseTray);
   };
 }
