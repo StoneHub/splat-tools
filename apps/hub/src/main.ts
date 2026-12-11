@@ -2,7 +2,7 @@ import type { ToolCommandRegistry } from '@splat-tools/contracts';
 import { createFileTray } from './fileTray';
 import './style.css';
 
-type RouteId = 'home' | 'merge' | 'flight' | 'inspect';
+type RouteId = 'home' | 'merge' | 'flight' | 'inspect' | 'play';
 
 declare global {
   interface Window {
@@ -41,6 +41,12 @@ const TOOLS = [
     'Zero WebGL',
     'Streaming .ply & .sog header, SH & bounds audit.',
     '<g stroke="#38bdf8" stroke-width="1.2" stroke-opacity=".7"><polygon points="84,22 110,34 84,46 58,34"/><path d="M58 34v24l26 12 26-12V34M84 46v24" stroke-opacity=".45"/></g><circle cx="84" cy="46" r="3" fill="#4ade80"/><rect x="132" y="25" width="44" height="5" rx="2.5" fill="#38bdf8" opacity=".85"/><rect x="132" y="36" width="60" height="5" rx="2.5" fill="#38bdf8" opacity=".55"/><rect x="132" y="47" width="32" height="5" rx="2.5" fill="#4ade80" opacity=".8"/><rect x="132" y="58" width="52" height="5" rx="2.5" fill="#38bdf8" opacity=".35"/>'
+  ],
+  [
+    'play',
+    'WebGPU NeDO',
+    'SR-22 splat stage, silk drape, solid shell & WebM.',
+    '<path d="M52 58Q96 18 122 44T188 34" stroke="#38bdf8" stroke-width="1.6" fill="none"/><path d="M56 66Q100 30 126 52T186 46" stroke="#e879f9" stroke-width="1.3" stroke-opacity=".65" fill="none"/><circle cx="120" cy="48" r="14" stroke="#4ade80" stroke-dasharray="3 2" stroke-opacity=".7"/>'
   ]
 ] as const;
 
@@ -53,6 +59,7 @@ function resolveRoute(pathname: string): RouteId {
   if (clean === '/merge' || clean.startsWith('/merge/')) return 'merge';
   if (clean === '/flight' || clean.startsWith('/flight/')) return 'flight';
   if (clean === '/inspect' || clean.startsWith('/inspect/')) return 'inspect';
+  if (clean === '/play' || clean.startsWith('/play/')) return 'play';
   return 'home';
 }
 
@@ -97,7 +104,7 @@ function boot(): void {
   ).join('');
 
   root.innerHTML =
-    `<header class="hub-bar"><div class="hub-left"><a class="brand" href="/" data-route="home"><svg class="brand-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="7.5" stroke="#38bdf8" stroke-width="1.6" stroke-opacity=".85"/><circle cx="12" cy="12" r="2.6" fill="#38bdf8"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-opacity=".7"/></svg><span>tools.monroes.space</span></a><nav class="hub-nav" aria-label="Splat tools"><a href="/merge" data-route="merge">Merge</a><a href="/flight" data-route="flight">Flight</a><a href="/inspect" data-route="inspect">Inspect</a></nav></div><div class="hub-right"><nav class="net-links" aria-label="Monroe network">${netLinks}</nav><div class="hub-status"><label class="tray-pill" title="Drop local files to share across tools"><span data-tray-label>Tray: 0</span><input type="file" multiple accept=".ply,.sog,.json" data-tray-input/></label><span class="privacy-pill" title="100% local · zero uploads · zero analytics"><span class="live-dot" aria-hidden="true"></span>Local</span></div></div></header><main class="hub-main" data-hub-stage></main>`;
+    `<header class="hub-bar"><div class="hub-left"><a class="brand" href="/" data-route="home"><svg class="brand-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="7.5" stroke="#38bdf8" stroke-width="1.6" stroke-opacity=".85"/><circle cx="12" cy="12" r="2.6" fill="#38bdf8"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-opacity=".7"/></svg><span>tools.monroes.space</span></a><nav class="hub-nav" aria-label="Splat tools"><a href="/merge" data-route="merge">Merge</a><a href="/flight" data-route="flight">Flight</a><a href="/inspect" data-route="inspect">Inspect</a><a href="/play" data-route="play">Play</a></nav></div><div class="hub-right"><nav class="net-links" aria-label="Monroe network">${netLinks}</nav><div class="hub-status"><label class="tray-pill" title="Drop local files to share across tools"><span data-tray-label>Tray: 0</span><input type="file" multiple accept=".ply,.splat,.sog,.json" data-tray-input/></label><span class="privacy-pill" title="100% local · zero uploads · zero analytics"><span class="live-dot" aria-hidden="true"></span>Local</span></div></div></header><main class="hub-main" data-hub-stage></main>`;
 
   const stage = root.querySelector<HTMLElement>('[data-hub-stage]')!;
   const trayLabel = root.querySelector<HTMLElement>('[data-tray-label]')!;
@@ -149,11 +156,15 @@ function boot(): void {
     } else if (route === 'flight') {
       const mod = await import('@splat-tools/flight');
       if (epoch !== mountEpoch) return;
-      unmountCurrent = mod.mountFlightTool(stage);
+      unmountCurrent = mod.mountFlightTool(stage, hostContext);
     } else if (route === 'inspect') {
       const mod = await import('@splat-tools/inspect');
       if (epoch !== mountEpoch) return;
       unmountCurrent = mod.mountInspectTool(stage, hostContext);
+    } else if (route === 'play') {
+      const mod = await import('@splat-tools/play');
+      if (epoch !== mountEpoch) return;
+      unmountCurrent = mod.mountPlayTool(stage, hostContext);
     }
   }
 

@@ -9,7 +9,8 @@ export default defineConfig({
       '@splat-tools/viewer': resolve(__dirname, 'packages/viewer/src/index.ts'),
       '@splat-tools/merge': resolve(__dirname, 'tools/merge/src/index.ts'),
       '@splat-tools/flight': resolve(__dirname, 'tools/flight/src/index.ts'),
-      '@splat-tools/inspect': resolve(__dirname, 'tools/inspect/src/index.ts')
+      '@splat-tools/inspect': resolve(__dirname, 'tools/inspect/src/index.ts'),
+      '@splat-tools/play': resolve(__dirname, 'tools/play/src/index.ts')
     }
   },
   test: {

@@ -12,7 +12,8 @@ export default defineConfig({
       '@splat-tools/viewer': resolve(root, 'packages/viewer/src/index.ts'),
       '@splat-tools/merge': resolve(root, 'tools/merge/src/index.ts'),
       '@splat-tools/flight': resolve(root, 'tools/flight/src/index.ts'),
-      '@splat-tools/inspect': resolve(root, 'tools/inspect/src/index.ts')
+      '@splat-tools/inspect': resolve(root, 'tools/inspect/src/index.ts'),
+      '@splat-tools/play': resolve(root, 'tools/play/src/index.ts')
     }
   },
   build: {
@@ -22,6 +23,8 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes('/tools/play/')) return 'tool-play';
+          if (id.includes('/node_modules/three/') || id.includes('/node_modules/nedo-web-sim/')) return 'vendor-play';
           if (id.includes('/tools/merge/')) return 'tool-merge';
           if (id.includes('/tools/flight/')) return 'tool-flight';
           if (id.includes('/tools/inspect/')) return 'tool-inspect';

@@ -1,0 +1,14 @@
+{
+  "name": "@splat-tools/play",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@splat-tools/contracts": "*",
+    "@splat-tools/io": "*",
+    "nedo-web-sim": "0.5.0",
+    "three": "^0.187.0"
+  }
+}

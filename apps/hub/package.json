@@ -14,6 +14,7 @@
     "@splat-tools/viewer": "*",
     "@splat-tools/merge": "*",
     "@splat-tools/flight": "*",
-    "@splat-tools/inspect": "*"
+    "@splat-tools/inspect": "*",
+    "@splat-tools/play": "*"
   }
 }

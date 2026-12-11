@@ -90,7 +90,7 @@ code { font-family: var(--mo); font-size: 12px; }
 .hero-specs code { padding: 2px 7px; border-radius: 6px; background: #ffffff0a; border: 1px solid var(--b); color: #cbd5e1; }
 
 /* Tool cards */
-.tool-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.tool-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .tool-card, .card, .site-card {
   border-radius: 14px; background: var(--panel); border: 1px solid var(--b);
   box-shadow: var(--sh), 0 12px 32px #00000052; color: var(--tx);

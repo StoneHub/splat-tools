@@ -20,6 +20,8 @@
     "size": "node scripts/check-bundle-size.mjs"
   },
   "devDependencies": {
+    "@types/three": "^0.187.0",
+    "@webgpu/types": "^0.1.69",
     "typescript": "^5.8.0",
     "vite": "^7.3.8",
     "vitest": "^4.1.12"
