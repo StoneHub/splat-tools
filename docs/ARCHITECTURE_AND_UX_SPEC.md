@@ -15,10 +15,10 @@
 | **`splatsviewer.com`** | `benwilliams0540/Splats` | Native Apple apps (**Splats Viewer** + **Splats Lab**) for 10M+ splats, COLMAP, Brush training, Metal rendering. |
 | **`merge.monroes.space`** | Redirect → `tools.monroes.space/merge` | Legacy v1 URL preserved via HTTP 301 redirect once v2 launches. `splat-align-workbench` remains frozen as v1 archive. |
 
-### Privacy & Telemetry Baseline (Closes `splat-align-workbench#8`)
-- **Zero always-on analytics or telemetry.** No tracking beacons, no third-party scripts, no cookies.
-- **100% local processing by default.** Splat files stay in browser memory / `File` handles / OPFS; never uploaded to a server.
-- **Strict CSP** (`connect-src 'self'`; `img-src 'self' blob: data:`) makes accidental data exfiltration structurally impossible.
+### Privacy & Analytics Baseline
+- **Local-only file processing.** Splat files stay in browser memory / `File` handles / OPFS; never uploaded to a server.
+- **Minimal cookie-free site analytics.** `tools.monroes.space` uses Cloudflare Web Analytics (edge-injected; do not add a duplicate client-side tracker) for aggregate page views only — never file names, file contents, URL secrets, or personal data.
+- **Minimally scoped CSP** (`script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com`; `connect-src 'self' blob: https://cloudflareinsights.com`; `img-src 'self' blob: data:`) permits only same-origin assets and the Cloudflare Web Analytics beacon.
 
 ---
 
@@ -153,7 +153,7 @@ Using the same zero-maintenance static-assets model already proven in `splat-fli
   - `/assets/*` (content-hashed Vite chunks): `Cache-Control: public, max-age=31536000, immutable`
   - `/index.html`: `Cache-Control: public, max-age=0, must-revalidate`
 - **Security & WASM Threading Headers (`apps/hub/public/_headers`):**
-  - `Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'`
+  - `Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob: https://cloudflareinsights.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'`
   - `Cross-Origin-Opener-Policy: same-origin`
   - `Cross-Origin-Embedder-Policy: require-corp` *(enables `SharedArrayBuffer` for future multi-threaded WASM `.sog`/`.spz` codecs)*
   - `Referrer-Policy: no-referrer`

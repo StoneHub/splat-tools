@@ -9,7 +9,7 @@ import {
 } from './index';
 
 describe('@splat-tools/contracts — alignment-session.json v2', () => {
-  it('creates and validates a compliant zero-telemetry v2 session', () => {
+  it('creates and validates a compliant local-only v2 session', () => {
     const session = createAlignmentSession({
       createdAt: '2026-12-10T16:00:00.000Z',
       mode: 'overlap',
@@ -33,9 +33,13 @@ describe('@splat-tools/contracts — alignment-session.json v2', () => {
     const result = validateAlignmentSession(parsed);
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.value.privacy).toEqual({ localOnly: true, telemetry: 'none' });
+      expect(result.value.privacy).toEqual({ localOnly: true, telemetry: 'aggregate-page-views' });
       expect(result.value.schemaVersion).toBe(2);
     }
+
+    // Legacy / offline CLI v2 sessions declaring telemetry: 'none' remain valid.
+    const offlineSession = { ...parsed, privacy: { localOnly: true, telemetry: 'none' } };
+    expect(validateAlignmentSession(offlineSession).ok).toBe(true);
   });
 
   it('rejects duplicate landmark IDs, missing refinedTransform, and broken privacy baseline', () => {
