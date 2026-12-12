@@ -77,8 +77,8 @@ describe('@splat-tools/merge — v2 controller & command bus', () => {
     expect(state.canExport).toBe(true);
     expect(state.coarse?.rmse).toBeLessThan(1e-5);
 
-    const session = await reg.run<{ schemaVersion: number; privacy: { telemetry: string } }>('export_session');
+    const session = await reg.run<{ schemaVersion: number; privacy: { localOnly: boolean; telemetry: string } }>('export_session');
     expect(session.schemaVersion).toBe(2);
-    expect(session.privacy.telemetry).toBe('none');
+    expect(session.privacy).toEqual({ localOnly: true, telemetry: 'aggregate-page-views' });
   });
 });

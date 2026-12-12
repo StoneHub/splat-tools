@@ -24,7 +24,7 @@ npm run size
 npm run dev
 ```
 
-## Privacy Baseline
+## Privacy & Analytics
 
-- 100% local processing in browser memory.
-- Zero always-on analytics, telemetry, or third-party scripts.
+- Splat files and tool workflows stay 100% local in browser memory and are never uploaded.
+- Aggregate page-view analytics on `tools.monroes.space` use edge-injected Cloudflare Web Analytics under a minimally scoped CSP; no file names, file contents, URL secrets, or personal data are collected.

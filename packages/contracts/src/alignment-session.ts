@@ -13,14 +13,18 @@ export type LandmarkKind = 'match' | 'join' | 'direction' | 'plane';
 export type LandmarkQuality = 'unset' | 'good' | 'outlier';
 export type CoordinateFrame = 'ply-native' | 'flight-y-up';
 
+export type SessionTelemetryScope = 'none' | 'aggregate-page-views';
+
 export interface PrivacyGuarantee {
+  /** Splat files, landmarks, and alignment transforms stay local in browser memory. */
   localOnly: true;
-  telemetry: 'none';
+  /** Telemetry scope: files stay local; site may collect aggregate page-view analytics. */
+  telemetry: SessionTelemetryScope;
 }
 
 export const PRIVACY_BASELINE: PrivacyGuarantee = {
   localOnly: true,
-  telemetry: 'none'
+  telemetry: 'aggregate-page-views'
 };
 
 export interface SplatSourceDescriptor {
@@ -113,6 +117,7 @@ const VALID_KINDS = new Set(['match', 'join', 'direction', 'plane']);
 const VALID_QUALITY = new Set(['unset', 'good', 'outlier']);
 const VALID_MODES = new Set(['overlap', 'stitch']);
 const VALID_FRAMES = new Set(['ply-native', 'flight-y-up']);
+const VALID_TELEMETRY = new Set<SessionTelemetryScope>(['none', 'aggregate-page-views']);
 
 function validateDescriptor(value: unknown, where: string, errors: string[]): void {
   if (!value || typeof value !== 'object') {
@@ -162,8 +167,13 @@ export function validateAlignmentSession(input: unknown): ValidationResult<Align
     errors.push('mode: expected "overlap" or "stitch"');
   }
   const privacy = obj.privacy as Record<string, unknown> | undefined;
-  if (!privacy || privacy.localOnly !== true || privacy.telemetry !== 'none') {
-    errors.push('privacy: must declare { localOnly: true, telemetry: "none" }');
+  if (
+    !privacy ||
+    privacy.localOnly !== true ||
+    typeof privacy.telemetry !== 'string' ||
+    !VALID_TELEMETRY.has(privacy.telemetry as SessionTelemetryScope)
+  ) {
+    errors.push('privacy: must declare { localOnly: true, telemetry: "aggregate-page-views" | "none" }');
   }
 
   validateDescriptor(obj.target, 'target', errors);
