@@ -106,6 +106,10 @@ export function selectWebGPUFeatures(
           'rg11b10ufloat-renderable'
         ];
 
+  // Preserve Three.js core-mode detection when the adapter advertises core-features-and-limits.
+  if (adapterFeatures.has('core-features-and-limits')) {
+    requested.push('core-features-and-limits' as GPUFeatureName);
+  }
   if (allowF16) candidates.unshift('shader-f16');
 
   for (const name of candidates) {
@@ -252,28 +256,43 @@ export class PlayRuntime {
       let acquiredDevice: GPUDevice | null = null;
       let candidateRenderer: WebGPURenderer | null = null;
       try {
-        // Request a core WebGPU adapter (not compatibility mode, which can cap storage buffers at 4).
-        const adapter = await navigator.gpu.requestAdapter({
+        // Try core WebGPU first, then compatibility mode (Chrome 146+ on Android can expose
+        // compatibility adapters that still support >= 8 storage buffers when requested explicitly).
+        let adapter = await navigator.gpu.requestAdapter({
           powerPreference: 'high-performance'
         });
         if (!adapter) {
-          fallbackReason = 'No WebGPU adapter available';
+          adapter = await navigator.gpu.requestAdapter({
+            powerPreference: 'high-performance',
+            featureLevel: 'compatibility'
+          } as GPURequestAdapterOptions);
+        }
+        if (!adapter) {
+          fallbackReason = 'no WebGPU adapter';
         } else {
           const limitCheck = checkWebGPUComputeLimits(adapter.limits);
           if (!limitCheck.ok) {
-            fallbackReason = limitCheck.reason ?? 'WebGPU adapter compute limits insufficient';
+            fallbackReason = limitCheck.reason ?? 'WebGPU limits';
           } else {
             const requiredFeatures = selectWebGPUFeatures(
               adapter.features,
               gpuProfile,
               precisionOverride
             );
-            acquiredDevice = await adapter.requestDevice({ requiredFeatures });
+            const requiredLimits: Record<string, number> = {
+              maxStorageBuffersPerShaderStage: MIN_NEDO_WEBGPU_LIMITS.maxStorageBuffersPerShaderStage,
+              maxComputeWorkgroupStorageSize: MIN_NEDO_WEBGPU_LIMITS.maxComputeWorkgroupStorageSize,
+              maxComputeInvocationsPerWorkgroup:
+                MIN_NEDO_WEBGPU_LIMITS.maxComputeInvocationsPerWorkgroup,
+              maxComputeWorkgroupSizeX: MIN_NEDO_WEBGPU_LIMITS.maxComputeWorkgroupSizeX
+            };
+            acquiredDevice = await adapter.requestDevice({ requiredFeatures, requiredLimits });
             if (options?.isCancelled?.()) {
               acquiredDevice.destroy();
               return null;
             }
 
+            const mobilePixelRatioCap = w >= 700 ? 1.25 : 1.5;
             candidateRenderer = new WebGPURenderer({
               canvas,
               device: acquiredDevice,
@@ -282,7 +301,7 @@ export class PlayRuntime {
               outputBufferType: isMobile ? THREE.UnsignedByteType : THREE.HalfFloatType
             });
             candidateRenderer.setPixelRatio(
-              Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2)
+              Math.min(window.devicePixelRatio || 1, isMobile ? mobilePixelRatioCap : 2)
             );
             candidateRenderer.setSize(w, h, false);
             candidateRenderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -301,7 +320,7 @@ export class PlayRuntime {
             if (!exposedDevice) {
               candidateRenderer.dispose();
               acquiredDevice.destroy();
-              fallbackReason = 'WebGPURenderer fell back from WebGPU';
+              fallbackReason = 'WebGPU backend unavailable';
             } else {
               renderer = candidateRenderer;
               device = exposedDevice;
@@ -313,12 +332,12 @@ export class PlayRuntime {
       } catch (err) {
         candidateRenderer?.dispose();
         acquiredDevice?.destroy();
-        fallbackReason = `WebGPU init failed (${err instanceof Error ? err.message : String(err)})`;
+        fallbackReason = `WebGPU error: ${err instanceof Error ? err.message : String(err)}`;
       }
     } else if (forceWebGL) {
-      fallbackReason = 'WebGL2 fallback requested';
+      fallbackReason = 'WebGL2 mode';
     } else {
-      fallbackReason = 'WebGPU unavailable in this browser';
+      fallbackReason = 'no navigator.gpu';
     }
 
     // Fallback to Three.js WebGL2 backend (Stage mode runs with NeDO cpu-ref physics)
@@ -327,11 +346,12 @@ export class PlayRuntime {
       const webglRenderer = new WebGPURenderer({
         canvas,
         forceWebGL: true,
-        antialias: !isMobile,
+        antialias: false,
         powerPreference: 'high-performance',
         outputBufferType: THREE.UnsignedByteType
       });
-      webglRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
+      // Keep WebGL2 pixel ratio at 1.0 on mobile/high-res foldables to preserve fill-rate FPS.
+      webglRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1 : 1.5));
       webglRenderer.setSize(w, h, false);
       webglRenderer.toneMapping = THREE.ACESFilmicToneMapping;
       webglRenderer.toneMappingExposure = 1.04;

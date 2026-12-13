@@ -36,6 +36,8 @@ export interface WebGPUSplatOptions {
   depthBias?: number;
   /** Render order in Three.js scene (default 20 — renders AFTER opaque NeDO cloth/paper at 10, BEFORE shadow-catcher at 25). */
   renderOrder?: number;
+  /** Maximum per-splat screen radius in pixels to cap mobile fill-rate spikes (default 420). */
+  maxRadiusPx?: number;
 }
 
 /**
@@ -73,6 +75,7 @@ export class WebGPUSplatMesh {
   private readonly uSplatScale = uniform(1.0);
   private readonly uOpacityScale = uniform(1.0);
   private readonly uDepthBias = uniform(0.0);
+  private readonly uMaxRadiusPx = uniform(420.0);
 
   // Scratch vectors to avoid per-frame allocations
   private readonly tmpForward = new THREE.Vector3();
@@ -84,6 +87,7 @@ export class WebGPUSplatMesh {
     this.uSplatScale.value = options.splatScale ?? 1.0;
     this.uOpacityScale.value = options.opacityScale ?? 1.0;
     this.uDepthBias.value = options.depthBias ?? 0.0;
+    this.uMaxRadiusPx.value = options.maxRadiusPx ?? 420.0;
 
     this.sorter = new SplatDepthSorter(sceneData);
 
@@ -170,6 +174,7 @@ export class WebGPUSplatMesh {
     const uSplatScale = this.uSplatScale;
     const uOpacityScale = this.uOpacityScale;
     const uDepthBias = this.uDepthBias;
+    const uMaxRadiusPx = this.uMaxRadiusPx;
 
     material.vertexNode = Fn(() => {
       const worldCenter = vec4(aCenter, 1.0);
@@ -273,8 +278,8 @@ export class WebGPUSplatMesh {
 
       // Expand quad to 2.8 sigma (clamped to prevent huge fill-rate spikes)
       const sigmaMult = float(2.8);
-      const r1 = min(sqrt(lambda1).mul(sigmaMult), float(420.0));
-      const r2 = min(sqrt(lambda2).mul(sigmaMult), float(420.0));
+      const r1 = min(sqrt(lambda1).mul(sigmaMult), uMaxRadiusPx);
+      const r2 = min(sqrt(lambda2).mul(sigmaMult), uMaxRadiusPx);
 
       const q = positionLocal.xy;
       const pxOffset = majorAxis.mul(q.x.mul(r1)).add(minorAxis.mul(q.y.mul(r2)));
