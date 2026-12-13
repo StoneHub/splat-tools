@@ -90,7 +90,7 @@ code { font-family: var(--mo); font-size: 12px; }
 .hero-specs code { padding: 2px 7px; border-radius: 6px; background: #ffffff0a; border: 1px solid var(--b); color: #cbd5e1; }
 
 /* Tool cards */
-.tool-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.tool-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 14px; }
 .tool-card, .card {
   border-radius: 14px; background: var(--panel); border: 1px solid var(--b);
   box-shadow: var(--sh), 0 12px 32px #00000052; color: var(--tx);
@@ -159,4 +159,9 @@ button.active, button.primary, .btn-file.primary { background: #0284c7; border-c
   .tool-cards { grid-template-columns: 1fr; }
   .hub-bar { padding: 10px 12px; }
   .hub-main { padding: 14px 12px 28px; }
+}
+@media (max-width: 560px) {
+  .hub-nav, .net-links { flex-wrap: wrap; }
+  .hub-nav a { padding-inline: 6px; }
+  .hub-right, .hub-left { min-width: 0; }
 }

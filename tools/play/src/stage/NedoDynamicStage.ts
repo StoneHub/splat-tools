@@ -21,7 +21,7 @@ import {
 } from 'nedo-web-sim/three';
 import { DEFAULT_ATELIER_LAYOUT, type AtelierStageLayout } from '../splat/types';
 import { ProxyColliderSystem } from './ProxyColliderSystem';
-import { loadSameOriginNedoWeights } from './nedoWeights';
+import { loadSameOriginNedoWeights, type ResolvedWeightsAsset } from './nedoWeights';
 import { patchSafariAtomicCasIfNeeded } from './safariWebGpuPatch';
 import {
   createCurtainTexture,
@@ -179,13 +179,23 @@ export class NedoDynamicStage {
   public static async create(
     renderer: ThreeRendererLike,
     layout: AtelierStageLayout = DEFAULT_ATELIER_LAYOUT,
+    shared?: {
+      safariShimActive?: boolean;
+      weightsAsset?: ResolvedWeightsAsset;
+    },
   ): Promise<NedoDynamicStage> {
     const device = getWebGPUDevice(renderer);
-    const forceShim =
-      typeof window !== 'undefined' &&
-      new URLSearchParams(window.location.search).get('safariAtomicShim') === '1';
-    const safariShimActive = await patchSafariAtomicCasIfNeeded(device, forceShim);
-    const weightsAsset = await loadSameOriginNedoWeights(device, { precision: 'auto' });
+    let safariShimActive: boolean;
+    if (shared?.safariShimActive !== undefined) {
+      safariShimActive = shared.safariShimActive;
+    } else {
+      const forceShim =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('safariAtomicShim') === '1';
+      safariShimActive = await patchSafariAtomicCasIfNeeded(device, forceShim);
+    }
+    const weightsAsset =
+      shared?.weightsAsset ?? (await loadSameOriginNedoWeights(device, { precision: 'auto' }));
 
     const world = await createWorld({
       device,

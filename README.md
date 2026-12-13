@@ -1,6 +1,6 @@
 # splat-tools (`tools.monroes.space`)
 
-Local-first browser tools for 3D Gaussian splats: thin ~20 KB hub shell + route-level lazy-loaded standalone tools (`/merge`, `/flight`, `/inspect`) backed by shared pure-TypeScript packages.
+Local-first browser tools for 3D Gaussian splats: thin ~20 KB hub shell + route-level lazy-loaded standalone tools (`/merge`, `/flight`, `/inspect`, `/play`, `/colliders`) backed by shared pure-TypeScript packages.
 
 See [docs/ARCHITECTURE_AND_UX_SPEC.md](docs/ARCHITECTURE_AND_UX_SPEC.md) for the full architecture, UX fixes over `splat-align-workbench` v1, `splat-flight` integration, and Cloudflare deploy/redirect plan.
 
@@ -12,6 +12,8 @@ See [docs/ARCHITECTURE_AND_UX_SPEC.md](docs/ARCHITECTURE_AND_UX_SPEC.md) for the
 - `tools/merge` (`@splat-tools/merge`): `/merge` v2 — Align & Merge workbench (lazy-loaded).
 - `tools/flight` (`@splat-tools/flight`): `/flight` — Flight Studio `.flight.json` validator & host bridge (lazy-loaded).
 - `tools/inspect` (`@splat-tools/inspect`): `/inspect` — Zero-WebGL PLY/SOG header & SH inspector (lazy-loaded).
+- `tools/play`: WebGPU Stage, Cloth and Squish with a shared NeDO runtime.
+- `tools/colliders`: Edit a collision shell, patch glass or place shapes. Save to Tray, then choose Tray Colliders in Play or Use Tray in Flight. Download the JSON to retain it after closing the page.
 - `apps/hub` (`@splat-tools/hub`): Thin hub shell + shared in-memory File Tray + SPA router.
 
 ## Commands

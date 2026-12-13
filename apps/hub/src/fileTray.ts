@@ -15,11 +15,11 @@ export function createFileTray(): SharedFileTray {
   const notify = () => listeners.forEach(fn => fn());
 
   return {
-    list: () => files,
+    list: () => [...files],
     add(file) {
       const idx = files.findIndex(f => f.name === file.name && f.size === file.size);
-      if (idx >= 0) files[idx] = file;
-      else files.push(file);
+      if (idx >= 0) files.splice(idx, 1);
+      files.unshift(file);
       notify();
     },
     clear() {

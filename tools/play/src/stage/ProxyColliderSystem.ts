@@ -447,15 +447,10 @@ export class ProxyColliderSystem {
    *   the SR-22 Gaussian Splat occupancy field via Surface Nets (~35ms, hugs the tapered
    *   dihedral wings, sloped nose cowling, propeller hub, open gullwing doors, fuselage, and tail!).
    */
-  public loadSr22Proxies(splatScene: GaussianSplatScene, closingRadiusMeters = 0): void {
-    const preservedPanes = this.getManualPanes().map((m) => ({
-      ...m.placement,
-      position: [...m.placement.position] as [number, number, number],
-      rotation: m.placement.rotation ? ([...m.placement.rotation] as Quat4) : undefined,
-      dimensions: [...m.placement.dimensions] as [number, number, number],
-      tags: m.placement.tags ? [...m.placement.tags] : undefined
-    }));
-    this.clearAll();
+  public loadSr22Proxies(splatScene: GaussianSplatScene, closingRadiusMeters = 0, reseal = false): void {
+    // A reseal replaces only the generated hull, not hand-authored shapes.
+    const preservedPanes = reseal ? this.captureSnapshot().filter(p => p.kind !== 'plane' && p.kind !== 'trimesh') : [];
+    this.clearAll(!reseal);
     this.addProxy({
       id: 'floor',
       label: 'Grass Strip (Plane)',
@@ -502,21 +497,17 @@ export class ProxyColliderSystem {
     for (const pane of preservedPanes) {
       this.addProxy(pane);
     }
+    if (reseal) this.syncHullInHistory('sr22-hull');
   }
 
   /**
    * Reconstructs a watertight GPU Flat-BVH `trimesh` collision proxy directly from ANY
    * loaded `.ply` / `.splat` scene and replaces the starter proxies with ground plane + hull.
    */
-  public loadAutoFittedSplatProxies(splatScene: GaussianSplatScene, closingRadiusMeters = 0): boolean {
-    const preservedPanes = this.getManualPanes().map((m) => ({
-      ...m.placement,
-      position: [...m.placement.position] as [number, number, number],
-      rotation: m.placement.rotation ? ([...m.placement.rotation] as Quat4) : undefined,
-      dimensions: [...m.placement.dimensions] as [number, number, number],
-      tags: m.placement.tags ? [...m.placement.tags] : undefined
-    }));
-    this.clearAll();
+  public loadAutoFittedSplatProxies(splatScene: GaussianSplatScene, closingRadiusMeters = 0, reseal = false): boolean {
+    // A reseal replaces only the generated hull, not hand-authored shapes.
+    const preservedPanes = reseal ? this.captureSnapshot().filter(p => p.kind !== 'plane' && p.kind !== 'trimesh') : [];
+    this.clearAll(!reseal);
     this.addProxy({
       id: 'floor',
       label: 'Stage Floor (Plane)',
@@ -543,7 +534,9 @@ export class ProxyColliderSystem {
     });
 
     if (hull.triangleCount === 0) {
-      this.loadCustomSceneStarterProxies();
+      if (!reseal) this.loadCustomSceneStarterProxies();
+      for (const pane of preservedPanes) this.addProxy(pane);
+      if (reseal) this.syncHullInHistory('splat-auto-hull');
       return false;
     }
 
@@ -565,6 +558,7 @@ export class ProxyColliderSystem {
     for (const pane of preservedPanes) {
       this.addProxy(pane);
     }
+    if (reseal) this.syncHullInHistory('splat-auto-hull');
     return true;
   }
 
@@ -682,6 +676,9 @@ export class ProxyColliderSystem {
       trimeshData,
     };
 
+    // Reusing an id replaces that shape; release the old collider and scene nodes first.
+    const replaced = this.proxies.get(id);
+    if (replaced) this.releaseProxy(replaced);
     this.proxies.set(id, managed);
     this.group.add(root);
     this.syncProxyDebugVisibility(managed);
@@ -755,14 +752,32 @@ export class ProxyColliderSystem {
     }
   }
 
-  public removeProxy(id: string): boolean {
-    const managed = this.proxies.get(id);
-    if (!managed || managed.placement.locked) return false;
-
+  private releaseProxy(managed: ManagedProxy): void {
     this.world.removeCollider(managed.collider);
     this.group.remove(managed.root);
     managed.shadowMesh.geometry.dispose();
     managed.debugWire.geometry.dispose();
+  }
+
+  /**
+   * After a reseal, point every undo snapshot at the regenerated hull so Undo reverts
+   * authored edits only and never brings back a hull built for an older seal radius.
+   */
+  private syncHullInHistory(hullId: string): void {
+    const current = this.captureSnapshot().find((p) => p.id === hullId);
+    for (const snapshot of this.undoStack) {
+      const at = snapshot.findIndex((p) => p.id === hullId && p.kind === 'trimesh');
+      if (at < 0) continue;
+      if (current) snapshot[at] = { ...current };
+      else snapshot.splice(at, 1);
+    }
+  }
+
+  public removeProxy(id: string): boolean {
+    const managed = this.proxies.get(id);
+    if (!managed || managed.placement.locked) return false;
+
+    this.releaseProxy(managed);
     this.proxies.delete(id);
     if (this.selectedId === id) {
       this.selectedId = null;
@@ -773,10 +788,7 @@ export class ProxyColliderSystem {
 
   public clearAll(clearHistory = true): void {
     for (const managed of this.proxies.values()) {
-      this.world.removeCollider(managed.collider);
-      this.group.remove(managed.root);
-      managed.shadowMesh.geometry.dispose();
-      managed.debugWire.geometry.dispose();
+      this.releaseProxy(managed);
     }
     this.proxies.clear();
     this.selectedId = null;
@@ -853,8 +865,10 @@ export class ProxyColliderSystem {
    * Removes all manual glass pane patches (`tags` includes `'manual-pane'`) while leaving
    * the base hull and ground plane intact. Reversible via `undoLastEdit()`.
    */
-  public resetManualPanes(): number {
-    const panes = this.getManualPanes();
+  public resetManualPanes(presetOnly = false): number {
+    const panes = this.getManualPanes().filter(
+      (m) => !m.placement.locked && (!presetOnly || m.placement.id.startsWith('pane-sr22-'))
+    );
     if (panes.length === 0) return 0;
     this.pushUndoSnapshot();
     let removed = 0;
@@ -915,19 +929,22 @@ export class ProxyColliderSystem {
       return { ok: false, errors: check.errors };
     }
 
+    const decodedMeshes = new Map<string, { positions: Float32Array; indices: Uint32Array }>();
+    for (const entry of check.value.colliders) {
+      if (entry.kind !== 'trimesh') continue;
+      const decoded = entry.mesh ? decodeTrimeshBuffers(entry.mesh) : null;
+      if (!decoded) {
+        return { ok: false, errors: ['Expected embedded triangle buffers for ' + entry.id] };
+      }
+      decodedMeshes.set(entry.id, decoded);
+    }
     if (recordUndo && this.proxies.size > 0) {
       this.pushUndoSnapshot();
     }
     this.clearAll(false);
 
     for (const entry of check.value.colliders) {
-      let customTrimesh: { positions: Float32Array; indices: Uint32Array } | undefined;
-      if (entry.kind === 'trimesh' && entry.mesh) {
-        const decoded = decodeTrimeshBuffers(entry.mesh);
-        if (decoded) {
-          customTrimesh = decoded;
-        }
-      }
+      const customTrimesh = entry.kind === 'trimesh' ? decodedMeshes.get(entry.id) : undefined;
 
       this.addProxy({
         id: entry.id,

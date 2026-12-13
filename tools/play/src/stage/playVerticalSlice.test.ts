@@ -14,8 +14,12 @@ import { rewriteAtomicAddCasToExchange } from './safariWebGpuPatch';
 import {
   buildOrientedPaneFromPoints,
   createSr22GlassPane,
-  MANUAL_PANE_TAG
+  MANUAL_PANE_TAG,
+  SR22_GLASS_PRESETS
 } from './manualPanes';
+import { DEFAULT_GAP_FILL_RADIUS_METERS } from '@splat-tools/io';
+import { parseDotSplat } from '../splat/loaders';
+import sr22SplatDataUri from '../../../../apps/hub/public/demos/sr-22.splat?url&inline';
 import { ProxyColliderSystem } from './ProxyColliderSystem';
 
 function meanClothY(positions: Float32Array): number {
@@ -291,4 +295,176 @@ describe('@splat-tools/play — SR-22 reversible manual glass pane patching & co
       world.dispose();
     }
   });
+});
+
+it('preserves authored panes when resealing but isolates scenes and rejects unembedded meshes', async () => {
+  const world = await createWorld({backend:'cpu-ref'});
+  const proxies = new ProxyColliderSystem(world);
+  try {
+    const empty = {count:0,positions:new Float32Array(),opacities:new Float32Array(),scales:new Float32Array()} as Parameters<typeof proxies.loadSr22Proxies>[0];
+    proxies.loadSr22Proxies(empty);
+    proxies.addManualPane(createSr22GlassPane('right-door'));
+    proxies.loadSr22Proxies(empty, .1, true);
+    expect(proxies.getManualPanes()).toHaveLength(1);
+    expect(proxies.canUndo()).toBe(true);
+    const result=proxies.importColliderDocument({version:1,colliders:[{
+      id:'external',label:'External',kind:'trimesh',position:[0,0,0],dimensions:[1,1,1],mesh:{uri:'other.bin'}
+    }]});
+    expect(result.ok).toBe(false);
+    expect(proxies.getManualPanes()).toHaveLength(1);
+    proxies.loadAutoFittedSplatProxies(empty);
+    expect(proxies.getManualPanes()).toHaveLength(0);
+    expect(proxies.canUndo()).toBe(false);
+  } finally {
+    proxies.dispose();
+    world.dispose();
+  }
+});
+
+/** Solid ball of splats that yields a real collision hull. */
+function makeSplatBall() {
+  const pts: number[] = [];
+  for (let x = -0.65; x <= 0.65; x += 0.12) {
+    for (let y = -0.65; y <= 0.65; y += 0.12) {
+      for (let z = -0.65; z <= 0.65; z += 0.12) {
+        if (x * x + y * y + z * z <= 0.65 * 0.65) pts.push(x, 1.2 + y, z);
+      }
+    }
+  }
+  const count = pts.length / 3;
+  return {
+    count,
+    positions: Float32Array.from(pts),
+    scales: new Float32Array(count * 3).fill(0.08),
+    opacities: new Float32Array(count).fill(0.9)
+  } as Parameters<ProxyColliderSystem['loadSr22Proxies']>[0];
+}
+
+/** Triangle-mesh colliders need the WebGPU backend, so shape bookkeeping uses a stub world. */
+function makeStubWorld() {
+  return {
+    addCollider: vi.fn(() => ({ setTransform() {} })),
+    removeCollider: vi.fn(),
+    wakeAll() {}
+  } as unknown as ConstructorParameters<typeof ProxyColliderSystem>[0];
+}
+
+it('keeps the resealed hull when an earlier edit is undone', () => {
+  const world = makeStubWorld();
+  const proxies = new ProxyColliderSystem(world);
+  try {
+    const ball = makeSplatBall();
+    proxies.loadSr22Proxies(ball);
+    const openHull = proxies.getProxy('sr22-hull')!.placement.customTrimesh;
+    expect(openHull).toBeDefined();
+    proxies.addManualPane(createSr22GlassPane('right-door'));
+    proxies.addManualPane(createSr22GlassPane('left-door'));
+
+    proxies.loadSr22Proxies(ball, 0.12, true);
+    const sealedHull = proxies.getProxy('sr22-hull')!.placement.customTrimesh;
+    expect(sealedHull).not.toBe(openHull);
+    expect(proxies.getManualPanes()).toHaveLength(2);
+
+    expect(proxies.undoLastEdit()).toBe(true);
+    expect(proxies.getManualPanes()).toHaveLength(1);
+    expect(proxies.getProxy('sr22-hull')!.placement.customTrimesh).toBe(sealedHull);
+  } finally {
+    proxies.dispose();
+  }
+});
+
+it('releases the previous collider when a shape id is reused', () => {
+  const world = makeStubWorld();
+  const proxies = new ProxyColliderSystem(world);
+  try {
+    proxies.loadSr22Proxies(makeSplatBall());
+    const shapes = proxies.group.children.length;
+    const removeCollider = vi.mocked(world.removeCollider);
+    removeCollider.mockClear();
+    const box = {
+      id: 'floor', label: 'Slab', kind: 'box' as const,
+      position: [0, 0.1, 0] as [number, number, number], rotationY: 0,
+      dimensions: [2, 0.2, 2] as [number, number, number], friction: 0.6
+    };
+    proxies.addProxy(box);
+    expect(removeCollider).toHaveBeenCalledTimes(1);
+    expect(proxies.group.children).toHaveLength(shapes);
+    expect(proxies.getProxy('floor')!.placement.kind).toBe('box');
+  } finally {
+    proxies.dispose();
+  }
+});
+
+it('closes the SR-22 windows by default and leaves the open doorways passable', () => {
+  const file = decodeDataUriBytes(sr22SplatDataUri)!;
+  const scene = parseDotSplat(
+    file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength) as ArrayBuffer,
+    'sr-22',
+    { normalize: false }
+  );
+  type V = [number, number, number];
+  const sub = (a: V, b: V): V => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const cross = (a: V, b: V): V => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0]
+  ];
+  const dot = (a: V, b: V) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const at = (pos: Float32Array, i: number): V => [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]];
+  const rayHits = (o: V, d: V, tMax: number, pos: Float32Array, idx: Uint32Array) => {
+    for (let i = 0; i < idx.length; i += 3) {
+      const a = at(pos, idx[i]);
+      const e1 = sub(at(pos, idx[i + 1]), a);
+      const e2 = sub(at(pos, idx[i + 2]), a);
+      const p = cross(d, e2);
+      const det = dot(e1, p);
+      if (Math.abs(det) < 1e-9) continue;
+      const s = sub(o, a);
+      const u = dot(s, p) / det;
+      if (u < 0 || u > 1) continue;
+      const q = cross(s, e1);
+      const v = dot(d, q) / det;
+      if (v < 0 || u + v > 1) continue;
+      const t = dot(e2, q) / det;
+      if (t >= 0 && t <= tMax) return true;
+    }
+    return false;
+  };
+  /** Share of each glass area the shell covers, sampled along the pane normal. */
+  const glassCoverage = (pos: Float32Array, idx: Uint32Array) =>
+    Object.values(SR22_GLASS_PRESETS).map((cfg) => {
+      const e1 = sub(cfg.p1 as V, cfg.p0 as V);
+      const e2 = sub(cfg.p2 as V, cfg.p0 as V);
+      const c = cross(e1, e2);
+      const len = Math.hypot(...c);
+      const n: V = [c[0] / len, c[1] / len, c[2] / len];
+      let hit = 0;
+      for (let i = 0; i < 8; i++) {
+        for (let j = 0; j < 8; j++) {
+          const u = 0.1 + (0.8 * i) / 7;
+          const v = 0.1 + (0.8 * j) / 7;
+          const o: V = [0, 1, 2].map((k) => cfg.p0[k] + e1[k] * u + e2[k] * v + n[k] * 0.3) as V;
+          if (rayHits(o, [-n[0], -n[1], -n[2]], 0.6, pos, idx)) hit++;
+        }
+      }
+      return hit / 64;
+    });
+
+  const proxies = new ProxyColliderSystem(makeStubWorld());
+  try {
+    proxies.loadSr22Proxies(scene, 0);
+    const open = proxies.getProxy('sr22-hull')!.placement.customTrimesh!;
+    expect(Math.min(...glassCoverage(open.positions, open.indices))).toBeLessThan(0.5);
+
+    proxies.loadSr22Proxies(scene, DEFAULT_GAP_FILL_RADIUS_METERS);
+    const filled = proxies.getProxy('sr22-hull')!.placement.customTrimesh!;
+    for (const share of glassCoverage(filled.positions, filled.indices)) {
+      expect(share).toBeGreaterThan(0.85);
+    }
+    // Under each raised gullwing door, a sideways ray at seat height still reaches the cabin.
+    expect(rayHits([1.3, 0.7, 0.7], [-1, 0, 0], 1.08, filled.positions, filled.indices)).toBe(false);
+    expect(rayHits([-1.7, 0.7, 0.7], [1, 0, 0], 1.14, filled.positions, filled.indices)).toBe(false);
+  } finally {
+    proxies.dispose();
+  }
 });

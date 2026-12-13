@@ -41,7 +41,7 @@ export function rewriteAtomicAddCasToExchange(wgsl: string): string {
       return `fn ${fnName}(${idxArg}: u32, ${valArg}: f32) {
   if (${valArg} == 0.0) { return; }
   var carry: f32 = ${valArg};
-  for (var iter: u32 = 0u; iter < 256u; iter = iter + 1u) {
+  loop {
     let prevBits: u32 = atomicExchange(&${bufName}[${idxArg}], 0u);
     let sum: f32 = bitcast<f32>(prevBits) + carry;
     let sumBits: u32 = select(bitcast<u32>(sum), 0u, sum == 0.0);

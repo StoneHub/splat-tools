@@ -10,3 +10,12 @@ Canonical repo rules for every interactive harness working in `splat-tools` (`to
 4. **Every user action in a tool belongs on its typed command bus** (`ToolCommandRegistry`), so humans, Playwright, and WebMCP agents share one deterministic surface.
 5. **Stream large PLYs in bounded chunks** and always rotate Spherical Harmonics (`f_rest_*`) via exact Wigner-D matrices when rotating Gaussians.
 6. **Verify locally before handoff:** `npm test`, `npm run build`, and `npm run size`.
+
+## Safari replay
+
+After building, serve apps/hub/dist with its _headers and SPA fallback (e.g. Wrangler dev).
+Run `python3 scripts/safari-play.py http://127.0.0.1:8787` or substitute the deployed origin.
+The isolated Safari tab should load SR-22, add silk, switch Cloth → Squish → Stage,
+then import three colliders from the editor through the Tray with no console errors.
+Use `--stage-only` after the origin to isolate startup/CSP failures. Safari must already
+permit remote automation; the script does not change settings.
