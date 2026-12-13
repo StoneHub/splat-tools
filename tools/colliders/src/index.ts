@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
-import { buildColliderDocumentFromSplat } from '@splat-tools/io';
+import { buildColliderDocumentFromSplat, DEFAULT_GAP_FILL_RADIUS_METERS } from '@splat-tools/io';
 import {
   createCommandRegistry,
   evaluateFlightClearance,
@@ -22,11 +22,11 @@ type Host = {
   addTrayFile(file: File): void;
   registerToolCommands(id: string, r: ToolCommandRegistry): () => void;
 };
-const defaults = { voxelSize: 0.065, minY: 0.09, closingRadiusMeters: 0 };
+const defaults = { voxelSize: 0.065, minY: 0.09, closingRadiusMeters: DEFAULT_GAP_FILL_RADIUS_METERS };
 const ranges = [
   ['voxelSize', 'Voxel', 0.025, 0.25, 0.001],
   ['minY', 'Ground cut', -1, 2, 0.01],
-  ['closingRadiusMeters', 'Seal', 0, 0.2, 0.01],
+  ['closingRadiusMeters', 'Fill gaps', 0, 0.2, 0.01],
 ] as const;
 type State = { settings: typeof defaults; entries: Entry[] };
 const shapes = ['box', 'sphere', 'cylinder', 'capsule'] as const;

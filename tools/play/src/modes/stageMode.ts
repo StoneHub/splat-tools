@@ -4,6 +4,7 @@ import {
   type ColliderDocumentV1,
   type Vec3
 } from '@splat-tools/contracts';
+import { DEFAULT_GAP_FILL_RADIUS_METERS } from '@splat-tools/io';
 import {
   createCancelledController,
   type PlayModeController,
@@ -66,7 +67,7 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
   let activeSceneFile = sr22Scene ? 'sr-22.splat' : 'atelier-procedural.splat';
   let activeSplatCount = initialScene.count;
   let customScene: GaussianSplatScene | null = null;
-  let sealRadiusMeters = 0;
+  let sealRadiusMeters = DEFAULT_GAP_FILL_RADIUS_METERS;
   let debugMode: ProxyDebugMode = 'hidden';
   let pickingPane = false;
   let pickedPoints: Vec3[] = [];
@@ -129,7 +130,7 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
       <button type="button" class="play-btn active" data-shell="hidden">Shell Off</button>
       <button type="button" class="play-btn" data-shell="wireframe">Shell Wire</button>
       <button type="button" class="play-btn" data-shell="solid">Shell Solid</button>
-      <label class="play-label" title="Auto-seal small gaps via 3D morphological closing">Seal<input type="range" min="0" max="0.18" step="0.06" value="0" data-seal-radius /></label>
+      <label class="play-label" title="Closes openings in the collision shell, such as windows. Higher fills larger gaps; lowest leaves the scan as captured.">Fill Gaps<input type="range" min="0" max="0.18" step="0.06" value="${DEFAULT_GAP_FILL_RADIUS_METERS}" data-seal-radius /></label>
       <button type="button" class="play-btn" data-action="patch-3pt">Patch 3-Pt</button>
       <button type="button" class="play-btn" data-action="sr22-glass">SR-22 Glass</button>
       <button type="button" class="play-btn" data-action="undo-collider" disabled>Undo</button>

@@ -145,8 +145,9 @@ export function createPlayCommandRegistry(ctx: PlayCommandContext): ToolCommandR
     },
     {
       name: 'setSealRadius',
-      title: 'Set Auto-Seal Closing Radius',
-      description: 'Rebuild the active splat BVH hull with 3D morphological closing radius in meters (0..0.24).',
+      title: 'Set Gap Fill Radius',
+      description:
+        'Set the Fill Gaps control: rebuild the collision shell, closing openings such as windows up to this radius in meters (0..0.24, default 0.18).',
       inputSchema: {
         type: 'object',
         properties: { meters: { type: 'number', minimum: 0, maximum: 0.24 } },

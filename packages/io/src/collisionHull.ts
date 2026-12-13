@@ -43,6 +43,13 @@ export interface SplatCollisionHullOptions {
   maxVoxels?: number;
 }
 
+/**
+ * Default gap fill for scanned shells. Glass captures as near-empty space, so an unfilled hull
+ * has holes where windows are. On the SR-22 sample, 0.18 m closes 94% of each door window and
+ * all of the windscreen while the open doorways stay passable; 0.24 m starts to block a doorway.
+ */
+export const DEFAULT_GAP_FILL_RADIUS_METERS = 0.18;
+
 export interface ExtractedCollisionHull {
   readonly positions: Float32Array;
   readonly indices: Uint32Array;
