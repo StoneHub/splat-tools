@@ -115,6 +115,7 @@ function boot(): void {
   const hostContext = {
     getTrayFiles: () => tray.list(),
     addTrayFile: (f: File) => tray.add(f),
+    subscribeTray: (listener: () => void) => tray.subscribe(listener),
     registerToolCommands
   };
 

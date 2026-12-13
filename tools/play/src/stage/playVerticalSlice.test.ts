@@ -292,3 +292,101 @@ describe('@splat-tools/play — SR-22 reversible manual glass pane patching & co
     }
   });
 });
+
+it('preserves authored panes when resealing but isolates scenes and rejects unembedded meshes', async () => {
+  const world = await createWorld({backend:'cpu-ref'});
+  const proxies = new ProxyColliderSystem(world);
+  try {
+    const empty = {count:0,positions:new Float32Array(),opacities:new Float32Array(),scales:new Float32Array()} as Parameters<typeof proxies.loadSr22Proxies>[0];
+    proxies.loadSr22Proxies(empty);
+    proxies.addManualPane(createSr22GlassPane('right-door'));
+    proxies.loadSr22Proxies(empty, .1, true);
+    expect(proxies.getManualPanes()).toHaveLength(1);
+    expect(proxies.canUndo()).toBe(true);
+    const result=proxies.importColliderDocument({version:1,colliders:[{
+      id:'external',label:'External',kind:'trimesh',position:[0,0,0],dimensions:[1,1,1],mesh:{uri:'other.bin'}
+    }]});
+    expect(result.ok).toBe(false);
+    expect(proxies.getManualPanes()).toHaveLength(1);
+    proxies.loadAutoFittedSplatProxies(empty);
+    expect(proxies.getManualPanes()).toHaveLength(0);
+    expect(proxies.canUndo()).toBe(false);
+  } finally {
+    proxies.dispose();
+    world.dispose();
+  }
+});
+
+/** Solid ball of splats that yields a real collision hull. */
+function makeSplatBall() {
+  const pts: number[] = [];
+  for (let x = -0.65; x <= 0.65; x += 0.12) {
+    for (let y = -0.65; y <= 0.65; y += 0.12) {
+      for (let z = -0.65; z <= 0.65; z += 0.12) {
+        if (x * x + y * y + z * z <= 0.65 * 0.65) pts.push(x, 1.2 + y, z);
+      }
+    }
+  }
+  const count = pts.length / 3;
+  return {
+    count,
+    positions: Float32Array.from(pts),
+    scales: new Float32Array(count * 3).fill(0.08),
+    opacities: new Float32Array(count).fill(0.9)
+  } as Parameters<ProxyColliderSystem['loadSr22Proxies']>[0];
+}
+
+/** Triangle-mesh colliders need the WebGPU backend, so shape bookkeeping uses a stub world. */
+function makeStubWorld() {
+  return {
+    addCollider: vi.fn(() => ({ setTransform() {} })),
+    removeCollider: vi.fn(),
+    wakeAll() {}
+  } as unknown as ConstructorParameters<typeof ProxyColliderSystem>[0];
+}
+
+it('keeps the resealed hull when an earlier edit is undone', () => {
+  const world = makeStubWorld();
+  const proxies = new ProxyColliderSystem(world);
+  try {
+    const ball = makeSplatBall();
+    proxies.loadSr22Proxies(ball);
+    const openHull = proxies.getProxy('sr22-hull')!.placement.customTrimesh;
+    expect(openHull).toBeDefined();
+    proxies.addManualPane(createSr22GlassPane('right-door'));
+    proxies.addManualPane(createSr22GlassPane('left-door'));
+
+    proxies.loadSr22Proxies(ball, 0.12, true);
+    const sealedHull = proxies.getProxy('sr22-hull')!.placement.customTrimesh;
+    expect(sealedHull).not.toBe(openHull);
+    expect(proxies.getManualPanes()).toHaveLength(2);
+
+    expect(proxies.undoLastEdit()).toBe(true);
+    expect(proxies.getManualPanes()).toHaveLength(1);
+    expect(proxies.getProxy('sr22-hull')!.placement.customTrimesh).toBe(sealedHull);
+  } finally {
+    proxies.dispose();
+  }
+});
+
+it('releases the previous collider when a shape id is reused', () => {
+  const world = makeStubWorld();
+  const proxies = new ProxyColliderSystem(world);
+  try {
+    proxies.loadSr22Proxies(makeSplatBall());
+    const shapes = proxies.group.children.length;
+    const removeCollider = vi.mocked(world.removeCollider);
+    removeCollider.mockClear();
+    const box = {
+      id: 'floor', label: 'Slab', kind: 'box' as const,
+      position: [0, 0.1, 0] as [number, number, number], rotationY: 0,
+      dimensions: [2, 0.2, 2] as [number, number, number], friction: 0.6
+    };
+    proxies.addProxy(box);
+    expect(removeCollider).toHaveBeenCalledTimes(1);
+    expect(proxies.group.children).toHaveLength(shapes);
+    expect(proxies.getProxy('floor')!.placement.kind).toBe('box');
+  } finally {
+    proxies.dispose();
+  }
+});

@@ -23,7 +23,13 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes('vite/preload-helper')) return 'preload';
           if (id.includes('/tools/play/src/splat/')) return 'splat-gpu';
+          if (id.includes('/tools/play/src/stage/manualPanes')) return 'pane-geometry';
+          if (id.includes('/tools/play/src/modes/cloth/')) return 'mode-cloth';
+          if (id.includes('/tools/play/src/modes/tet/')) return 'mode-tet';
+          if (id.includes('/tools/play/src/modes/stageMode') ||
+              /\/tools\/play\/src\/stage\/(NedoDynamicStage|ProxyColliderSystem)/.test(id)) return 'mode-stage';
           if (id.includes('/tools/play/')) return 'tool-play';
           if (id.includes('/node_modules/nedo-web-sim/')) return 'vendor-nedo';
           if (id.includes('/node_modules/three/')) return 'vendor-three';

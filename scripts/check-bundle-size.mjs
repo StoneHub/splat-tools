@@ -13,7 +13,7 @@ const rows = [];
 for (const file of files) {
   const buf = await readFile(join(assetsDir, file));
   const gz = gzipSync(buf, { level: 9 }).byteLength;
-  const isHubEntry = file.startsWith('index-');
+  const isHubEntry = file.startsWith('index-') || file.startsWith('preload-');
   if (isHubEntry) {
     shellRawBytes += buf.byteLength;
     shellGzipBytes += gz;
