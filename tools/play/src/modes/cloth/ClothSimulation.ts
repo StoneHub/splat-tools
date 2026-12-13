@@ -31,6 +31,7 @@ export interface ClothPickHit {
 export class ClothSimulation {
   private readonly device: GPUDevice;
   private readonly weightsAsset: ResolvedWeightsAsset;
+  private readonly gpuProfile: 'desktop' | 'mobile';
   private world!: World;
   private cloth: ClothBody | null = null;
   private readbackStream: BodyReadbackStream | null = null;
@@ -59,18 +60,24 @@ export class ClothSimulation {
   private currentMaterial: ClothMaterialId = 'cotton';
   private obstacle: ClothStageObstacle = { enabled: false, center: [0, 0.68, 0], radius: 0.24 };
 
-  constructor(device: GPUDevice, weightsAsset: ResolvedWeightsAsset) {
+  constructor(
+    device: GPUDevice,
+    weightsAsset: ResolvedWeightsAsset,
+    gpuProfile: 'desktop' | 'mobile' = 'desktop'
+  ) {
     this.device = device;
     this.weightsAsset = weightsAsset;
+    this.gpuProfile = gpuProfile;
   }
 
   async init(): Promise<{ precision: 'fp32' | 'f16' }> {
+    const isMobile = this.gpuProfile === 'mobile';
     this.world = await createWorld({
       device: this.device,
       weights: this.weightsAsset.bytes,
       fixedDt: this.fixedDt,
-      maxSubsteps: this.maxSubsteps,
-      solverIterations: 5,
+      maxSubsteps: isMobile ? 4 : this.maxSubsteps,
+      solverIterations: isMobile ? 4 : 5,
       precision: this.weightsAsset.precision,
       contact: {
         dat: true,
@@ -81,8 +88,14 @@ export class ClothSimulation {
         clothContactRadius: 0.0025,
         bodyContactRadius: 0.004
       },
-      preloadPipelines: ['cloth', 'selfContact', 'analyticSurface']
+      preloadPipelines: isMobile ? [] : ['cloth', 'selfContact', 'analyticSurface']
     });
+
+    if (isMobile) {
+      for (const group of ['cloth', 'analyticSurface', 'selfContact'] as const) {
+        await this.world.warmPipelines([group]);
+      }
+    }
 
     this.floorCollider = this.world.addCollider({
       type: 'plane',

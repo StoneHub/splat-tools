@@ -468,3 +468,20 @@ it('closes the SR-22 windows by default and leaves the open doorways passable', 
     proxies.dispose();
   }
 });
+
+it('falls back from trimesh BVH to analytic colliders on NeDO cpu-ref without throwing', async () => {
+  const world = await createWorld({ backend: 'cpu-ref' });
+  const proxies = new ProxyColliderSystem(world);
+  try {
+    expect(() => proxies.loadSr22Proxies(makeSplatBall())).not.toThrow();
+    expect(proxies.getProxy('sr22-hull')).toBeDefined();
+    expect(proxies.getProxy('sr22-hull')!.collider.type).toBe('capsule');
+
+    expect(() => proxies.loadAtelierDefaultProxies()).not.toThrow();
+    expect(proxies.getProxy('pedestal')).toBeDefined();
+    expect(proxies.getProxy('pedestal')!.collider.type).toBe('box');
+  } finally {
+    proxies.dispose();
+    world.dispose();
+  }
+});

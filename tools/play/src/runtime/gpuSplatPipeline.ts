@@ -308,6 +308,7 @@ export class GpuSplatSortGather {
       depthTest: true,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true,
       blending: THREE.NormalBlending,
       toneMapped: options?.toneMapped ?? true
     });

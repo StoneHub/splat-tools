@@ -9,6 +9,113 @@ import { patchSafariAtomicCasIfNeeded } from '../stage/safariWebGpuPatch';
 export { loadSameOriginNedoWeights, type ResolvedWeightsAsset } from '../stage/nedoWeights';
 export { patchSafariAtomicCasIfNeeded } from '../stage/safariWebGpuPatch';
 
+export type PlayBackendKind = 'webgpu' | 'webgl2';
+export type PlayGpuProfile = 'desktop' | 'mobile';
+
+export interface PlayDeviceLostInfo {
+  readonly api: PlayBackendKind;
+  readonly reason: string;
+  readonly message: string;
+}
+
+export interface PlayRuntimeCreateOptions {
+  onStatus?: (msg: string) => void;
+  isCancelled?: () => boolean;
+  /** Skip WebGPU and boot straight into Three.js WebGL2 + CPU physics fallback. */
+  forceWebGL?: boolean;
+  /** Invoked once if the active GPU device or WebGL context is unexpectedly lost. */
+  onDeviceLost?: (info: PlayDeviceLostInfo) => void;
+}
+
+export const MIN_NEDO_WEBGPU_LIMITS = {
+  maxStorageBuffersPerShaderStage: 8,
+  maxComputeWorkgroupStorageSize: 16384,
+  maxComputeInvocationsPerWorkgroup: 256,
+  maxComputeWorkgroupSizeX: 256
+} as const;
+
+/**
+ * Detects whether the current browser should use the conservative mobile GPU profile
+ * (fp32 shaders, no 4x MSAA HalfFloat swapchain, no PCF shadow map, sequential pipeline warmup).
+ * Supports `?gpuProfile=mobile|desktop` override for verification.
+ */
+export function detectPlayGpuProfile(
+  userAgent?: string,
+  search?: string
+): PlayGpuProfile {
+  const qs =
+    search ?? (typeof window !== 'undefined' ? window.location.search : '');
+  const override = new URLSearchParams(qs).get('gpuProfile')?.toLowerCase();
+  if (override === 'mobile' || override === 'desktop') return override;
+
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  const uaDataMobile = (nav as (Navigator & { userAgentData?: { mobile?: boolean } }) | undefined)
+    ?.userAgentData?.mobile;
+  if (uaDataMobile === true) return 'mobile';
+
+  const ua = userAgent ?? nav?.userAgent ?? '';
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return 'mobile';
+  return 'desktop';
+}
+
+/**
+ * Verifies that a WebGPU adapter/device exposes the minimum compute limits required
+ * by `nedo-web-sim` (e.g. WebGPU compatibility mode can cap storage buffers at 4).
+ */
+export function checkWebGPUComputeLimits(
+  limits: Partial<Record<keyof typeof MIN_NEDO_WEBGPU_LIMITS, number>> | null | undefined
+): { ok: boolean; reason?: string } {
+  if (!limits) return { ok: false, reason: 'WebGPU adapter did not expose limits.' };
+  for (const [key, required] of Object.entries(MIN_NEDO_WEBGPU_LIMITS) as [
+    keyof typeof MIN_NEDO_WEBGPU_LIMITS,
+    number
+  ][]) {
+    const actual = limits[key];
+    if (typeof actual !== 'number' || actual < required) {
+      return {
+        ok: false,
+        reason: `WebGPU ${key}=${actual ?? 'unknown'} < required ${required}`
+      };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Picks a minimal, stable set of WebGPU device features instead of requesting every
+ * feature the adapter advertises. On mobile/Android, `shader-f16` is omitted by default
+ * to avoid Adreno/Mali SPIR-V compiler crashes on tiled f16 GEMM compute shaders.
+ */
+export function selectWebGPUFeatures(
+  adapterFeatures: { has(feature: string): boolean },
+  profile: PlayGpuProfile,
+  precisionOverride?: 'f16' | 'fp32' | null
+): GPUFeatureName[] {
+  const requested: GPUFeatureName[] = [];
+  const allowF16 =
+    precisionOverride === 'f16' ||
+    (precisionOverride !== 'fp32' && profile === 'desktop');
+
+  const candidates: GPUFeatureName[] =
+    profile === 'mobile'
+      ? ['depth32float-stencil8', 'float32-filterable']
+      : [
+          'depth-clip-control',
+          'depth32float-stencil8',
+          'float32-filterable',
+          'rg11b10ufloat-renderable'
+        ];
+
+  if (allowF16) candidates.unshift('shader-f16');
+
+  for (const name of candidates) {
+    if (adapterFeatures.has(name)) {
+      requested.push(name);
+    }
+  }
+  return requested;
+}
+
 export interface CameraPresetOptions {
   fov?: number;
   near?: number;
@@ -70,7 +177,10 @@ export function buildWebGPUPerspectiveMatrix(
 export class PlayRuntime {
   readonly canvas: HTMLCanvasElement;
   readonly renderer: WebGPURenderer;
-  readonly device: GPUDevice;
+  readonly device: GPUDevice | null;
+  readonly backendKind: PlayBackendKind;
+  readonly gpuProfile: PlayGpuProfile;
+  readonly fallbackReason: string | null;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
   readonly orbit: OrbitControls;
@@ -78,80 +188,189 @@ export class PlayRuntime {
   readonly safariShimActive: boolean;
   readonly weightsAsset: ResolvedWeightsAsset;
 
+  private readonly ownsDevice: boolean;
+  private readonly onWebGlContextLost: ((ev: Event) => void) | null;
   private disposed = false;
 
   private constructor(params: {
     canvas: HTMLCanvasElement;
     renderer: WebGPURenderer;
-    device: GPUDevice;
+    device: GPUDevice | null;
+    ownsDevice: boolean;
+    backendKind: PlayBackendKind;
+    gpuProfile: PlayGpuProfile;
+    fallbackReason: string | null;
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     orbit: OrbitControls;
     lightsGroup: THREE.Group;
     safariShimActive: boolean;
     weightsAsset: ResolvedWeightsAsset;
+    onWebGlContextLost: ((ev: Event) => void) | null;
   }) {
     this.canvas = params.canvas;
     this.renderer = params.renderer;
     this.device = params.device;
+    this.ownsDevice = params.ownsDevice;
+    this.backendKind = params.backendKind;
+    this.gpuProfile = params.gpuProfile;
+    this.fallbackReason = params.fallbackReason;
     this.scene = params.scene;
     this.camera = params.camera;
     this.orbit = params.orbit;
     this.lightsGroup = params.lightsGroup;
     this.safariShimActive = params.safariShimActive;
     this.weightsAsset = params.weightsAsset;
+    this.onWebGlContextLost = params.onWebGlContextLost;
   }
 
   static async create(
     canvas: HTMLCanvasElement,
     width: number,
     height: number,
-    options?: {
-      onStatus?: (msg: string) => void;
-      isCancelled?: () => boolean;
-    }
+    options?: PlayRuntimeCreateOptions
   ): Promise<PlayRuntime | null> {
     const w = Math.max(320, width);
     const h = Math.max(320, height);
+    const search = typeof window !== 'undefined' ? window.location.search : '';
+    const params = new URLSearchParams(search);
+    const gpuProfile = detectPlayGpuProfile(undefined, search);
+    const isMobile = gpuProfile === 'mobile';
+    const forceWebGL = options?.forceWebGL === true || params.get('backend')?.toLowerCase() === 'webgl';
+    const rawPrecision = params.get('precision')?.toLowerCase();
+    const precisionOverride: 'f16' | 'fp32' | null =
+      rawPrecision === 'f16' || rawPrecision === 'fp32' ? rawPrecision : null;
 
-    const renderer = new WebGPURenderer({
-      canvas,
-      antialias: true,
-      powerPreference: 'high-performance'
-    });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(w, h, false);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.04;
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFShadowMap;
+    let renderer: WebGPURenderer | null = null;
+    let device: GPUDevice | null = null;
+    let ownsDevice = false;
+    let backendKind: PlayBackendKind = 'webgpu';
+    let fallbackReason: string | null = null;
 
-    options?.onStatus?.('Initializing WebGPU…');
-    await renderer.init();
-    if (options?.isCancelled?.()) {
-      renderer.dispose();
-      return null;
+    if (!forceWebGL && typeof navigator !== 'undefined' && 'gpu' in navigator && navigator.gpu) {
+      options?.onStatus?.('Initializing WebGPU…');
+      let acquiredDevice: GPUDevice | null = null;
+      let candidateRenderer: WebGPURenderer | null = null;
+      try {
+        // Request a core WebGPU adapter (not compatibility mode, which can cap storage buffers at 4).
+        const adapter = await navigator.gpu.requestAdapter({
+          powerPreference: 'high-performance'
+        });
+        if (!adapter) {
+          fallbackReason = 'No WebGPU adapter available';
+        } else {
+          const limitCheck = checkWebGPUComputeLimits(adapter.limits);
+          if (!limitCheck.ok) {
+            fallbackReason = limitCheck.reason ?? 'WebGPU adapter compute limits insufficient';
+          } else {
+            const requiredFeatures = selectWebGPUFeatures(
+              adapter.features,
+              gpuProfile,
+              precisionOverride
+            );
+            acquiredDevice = await adapter.requestDevice({ requiredFeatures });
+            if (options?.isCancelled?.()) {
+              acquiredDevice.destroy();
+              return null;
+            }
+
+            candidateRenderer = new WebGPURenderer({
+              canvas,
+              device: acquiredDevice,
+              antialias: !isMobile,
+              powerPreference: 'high-performance',
+              outputBufferType: isMobile ? THREE.UnsignedByteType : THREE.HalfFloatType
+            });
+            candidateRenderer.setPixelRatio(
+              Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2)
+            );
+            candidateRenderer.setSize(w, h, false);
+            candidateRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+            candidateRenderer.toneMappingExposure = 1.04;
+            candidateRenderer.shadowMap.enabled = !isMobile;
+            candidateRenderer.shadowMap.type = THREE.PCFShadowMap;
+
+            await candidateRenderer.init();
+            if (options?.isCancelled?.()) {
+              candidateRenderer.dispose();
+              acquiredDevice.destroy();
+              return null;
+            }
+
+            const exposedDevice = getWebGPUDevice(candidateRenderer);
+            if (!exposedDevice) {
+              candidateRenderer.dispose();
+              acquiredDevice.destroy();
+              fallbackReason = 'WebGPURenderer fell back from WebGPU';
+            } else {
+              renderer = candidateRenderer;
+              device = exposedDevice;
+              ownsDevice = exposedDevice === acquiredDevice;
+              backendKind = 'webgpu';
+            }
+          }
+        }
+      } catch (err) {
+        candidateRenderer?.dispose();
+        acquiredDevice?.destroy();
+        fallbackReason = `WebGPU init failed (${err instanceof Error ? err.message : String(err)})`;
+      }
+    } else if (forceWebGL) {
+      fallbackReason = 'WebGL2 fallback requested';
+    } else {
+      fallbackReason = 'WebGPU unavailable in this browser';
     }
 
-    const device = getWebGPUDevice(renderer);
-    if (!device) {
-      renderer.dispose();
-      throw new Error('Three.js WebGPURenderer did not expose a WebGPU GPUDevice.');
+    // Fallback to Three.js WebGL2 backend (Stage mode runs with NeDO cpu-ref physics)
+    if (!renderer) {
+      options?.onStatus?.('Initializing WebGL2 fallback…');
+      const webglRenderer = new WebGPURenderer({
+        canvas,
+        forceWebGL: true,
+        antialias: !isMobile,
+        powerPreference: 'high-performance',
+        outputBufferType: THREE.UnsignedByteType
+      });
+      webglRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
+      webglRenderer.setSize(w, h, false);
+      webglRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+      webglRenderer.toneMappingExposure = 1.04;
+      webglRenderer.shadowMap.enabled = false;
+
+      await webglRenderer.init();
+      if (options?.isCancelled?.()) {
+        webglRenderer.dispose();
+        return null;
+      }
+      renderer = webglRenderer;
+      device = null;
+      ownsDevice = false;
+      backendKind = 'webgl2';
     }
 
-    const forceShim =
-      typeof window !== 'undefined' &&
-      new URLSearchParams(window.location.search).get('safariAtomicShim') === '1';
-    const safariShimActive = await patchSafariAtomicCasIfNeeded(device, forceShim);
-    if (options?.isCancelled?.()) {
-      renderer.dispose();
-      return null;
+    let safariShimActive = false;
+    if (device) {
+      const forceShim = params.get('safariAtomicShim') === '1';
+      safariShimActive = await patchSafariAtomicCasIfNeeded(device, forceShim);
+      if (options?.isCancelled?.()) {
+        renderer.dispose();
+        if (ownsDevice) device.destroy();
+        return null;
+      }
     }
+
+    const weightsPrecisionReq: 'auto' | 'f16' | 'fp32' =
+      backendKind === 'webgl2'
+        ? 'fp32'
+        : precisionOverride ?? (isMobile ? 'fp32' : 'auto');
 
     options?.onStatus?.('Loading NeDO physics weights…');
-    const weightsAsset = await loadSameOriginNedoWeights(device, { precision: 'auto' });
+    const weightsAsset = await loadSameOriginNedoWeights(device ?? undefined, {
+      precision: weightsPrecisionReq
+    });
     if (options?.isCancelled?.()) {
       renderer.dispose();
+      if (ownsDevice) device?.destroy();
       return null;
     }
 
@@ -174,18 +393,20 @@ export class PlayRuntime {
 
     const keyLight = new THREE.DirectionalLight(0xfff4e0, 2.35);
     keyLight.position.set(3.2, 5.2, 2.6);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(2048, 2048);
-    keyLight.shadow.camera.near = 0.5;
-    keyLight.shadow.camera.far = 14;
-    const d = 3.2;
-    keyLight.shadow.camera.left = -d;
-    keyLight.shadow.camera.right = d;
-    keyLight.shadow.camera.top = d;
-    keyLight.shadow.camera.bottom = -d;
-    keyLight.shadow.bias = -0.0004;
-    keyLight.shadow.normalBias = 0.015;
-    keyLight.shadow.radius = 3;
+    keyLight.castShadow = !isMobile && backendKind === 'webgpu';
+    if (keyLight.castShadow) {
+      keyLight.shadow.mapSize.set(2048, 2048);
+      keyLight.shadow.camera.near = 0.5;
+      keyLight.shadow.camera.far = 14;
+      const d = 3.2;
+      keyLight.shadow.camera.left = -d;
+      keyLight.shadow.camera.right = d;
+      keyLight.shadow.camera.top = d;
+      keyLight.shadow.camera.bottom = -d;
+      keyLight.shadow.bias = -0.0004;
+      keyLight.shadow.normalBias = 0.015;
+      keyLight.shadow.radius = 3;
+    }
     lightsGroup.add(keyLight);
 
     const fillLight = new THREE.DirectionalLight(0xc8dcf8, 0.65);
@@ -194,17 +415,58 @@ export class PlayRuntime {
 
     scene.add(lightsGroup);
 
-    return new PlayRuntime({
+    let lossNotified = false;
+    let runtimeRef: PlayRuntime | null = null;
+    const notifyDeviceLost = (reason: string, message: string) => {
+      if (lossNotified || runtimeRef?.disposed || options?.isCancelled?.()) return;
+      lossNotified = true;
+      options?.onDeviceLost?.({ api: backendKind, reason, message });
+    };
+
+    const onWebGlContextLost =
+      backendKind === 'webgl2'
+        ? (ev: Event) => {
+            ev.preventDefault();
+            notifyDeviceLost('context-lost', 'WebGL2 context was lost.');
+          }
+        : null;
+    if (onWebGlContextLost) {
+      canvas.addEventListener('webglcontextlost', onWebGlContextLost, false);
+    }
+
+    if (device) {
+      void device.lost.then((info) => {
+        if (info.reason === 'destroyed') return;
+        notifyDeviceLost(info.reason || 'unknown', info.message || 'WebGPU device was lost.');
+      });
+    }
+
+    renderer.onDeviceLost = (info: { reason?: string | null; message?: string }) => {
+      if (info?.reason === 'destroyed') return;
+      notifyDeviceLost(
+        info?.reason || 'unknown',
+        info?.message || `${backendKind.toUpperCase()} device lost.`
+      );
+    };
+
+    const rt = new PlayRuntime({
       canvas,
       renderer,
       device,
+      ownsDevice,
+      backendKind,
+      gpuProfile,
+      fallbackReason,
       scene,
       camera,
       orbit,
       lightsGroup,
       safariShimActive,
-      weightsAsset
+      weightsAsset,
+      onWebGlContextLost
     });
+    runtimeRef = rt;
+    return rt;
   }
 
   get viewportWidth(): number {
@@ -248,8 +510,14 @@ export class PlayRuntime {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.onWebGlContextLost) {
+      this.canvas.removeEventListener('webglcontextlost', this.onWebGlContextLost, false);
+    }
     this.orbit.dispose();
     this.scene.remove(this.lightsGroup);
     this.renderer.dispose();
+    if (this.ownsDevice && this.device) {
+      this.device.destroy();
+    }
   }
 }

@@ -52,8 +52,12 @@ const OBJECT_LABELS: Record<TetProceduralSplatId, string> = {
 export async function createTetMode(host: PlayModeHost): Promise<PlayModeController> {
   const { runtime, hudContainer } = host;
   const { scene, camera, orbit, renderer, device, canvas, weightsAsset } = runtime;
+  if (!device) {
+    throw new Error('Squish mode requires WebGPU compute.');
+  }
 
   host.setStatus('Initializing NeDO Soft-Body solver…');
+  const isMobile = runtime.gpuProfile === 'mobile';
   const world: World = await createWorld({
     device,
     weights: weightsAsset.bytes,
@@ -61,8 +65,8 @@ export async function createTetMode(host: PlayModeHost): Promise<PlayModeControl
     precision: weightsAsset.precision,
     gravity: [0, -9.81, 0],
     fixedDt: FIXED_DT,
-    maxSubsteps: MAX_SUBSTEPS,
-    solverIterations: 5,
+    maxSubsteps: isMobile ? 4 : MAX_SUBSTEPS,
+    solverIterations: isMobile ? 4 : 5,
     contact: {
       dat: true,
       tetInversionGuard: true,
@@ -71,8 +75,11 @@ export async function createTetMode(host: PlayModeHost): Promise<PlayModeControl
       bodyContactRadius: 0.004,
       bodyContactStiffness: 1800
     },
-    preloadPipelines: ['tet']
+    preloadPipelines: isMobile ? [] : ['tet']
   });
+  if (isMobile) {
+    await world.warmPipelines(['tet']);
+  }
   if (host.isCancelled()) {
     world.dispose();
     return createCancelledController('tet', 'Squish');

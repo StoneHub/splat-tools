@@ -1190,7 +1190,67 @@ export class ProxyColliderSystem {
           label: p.label,
         };
       }
-      case 'trimesh':
+      case 'trimesh': {
+        if (this.world.backend === 'cpu-ref') {
+          if (p.id === 'sr22-hull') {
+            return {
+              type: 'capsule',
+              a: [-0.16, 0.68, -0.35],
+              b: [-0.16, 0.68, 1.35],
+              radius: 0.36,
+              friction: p.friction,
+              label: p.label,
+            };
+          }
+          const pts = trimeshData?.positions;
+          let minX = Infinity;
+          let minY = Infinity;
+          let minZ = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          let maxZ = -Infinity;
+          if (pts && pts.length >= 3) {
+            for (let i = 0; i < pts.length; i += 3) {
+              const x = pts[i];
+              const y = pts[i + 1];
+              const z = pts[i + 2];
+              if (x < minX) minX = x;
+              if (y < minY) minY = y;
+              if (z < minZ) minZ = z;
+              if (x > maxX) maxX = x;
+              if (y > maxY) maxY = y;
+              if (z > maxZ) maxZ = z;
+            }
+          }
+          const hasBounds = Number.isFinite(minX) && Number.isFinite(maxX);
+          const localCenter = hasBounds
+            ? new THREE.Vector3(
+                0.5 * (minX + maxX),
+                0.5 * (minY + maxY),
+                0.5 * (minZ + maxZ),
+              )
+            : new THREE.Vector3(0, 0.5, 0);
+          localCenter.applyQuaternion(new THREE.Quaternion(quat[0], quat[1], quat[2], quat[3]));
+          const halfExtents: [number, number, number] = hasBounds
+            ? [
+                Math.max(0.05, 0.5 * (maxX - minX)),
+                Math.max(0.05, 0.5 * (maxY - minY)),
+                Math.max(0.05, 0.5 * (maxZ - minZ)),
+              ]
+            : [0.5, 0.5, 0.5];
+          return {
+            type: 'box',
+            center: [
+              p.position[0] + localCenter.x,
+              p.position[1] + localCenter.y,
+              p.position[2] + localCenter.z,
+            ],
+            halfExtents,
+            rotation: quat,
+            friction: p.friction,
+            label: p.label,
+          };
+        }
         return {
           type: 'trimesh',
           positions: trimeshData!.positions,
@@ -1201,6 +1261,7 @@ export class ProxyColliderSystem {
           maxQueryDist: 0.14,
           label: p.label,
         };
+      }
     }
   }
 
