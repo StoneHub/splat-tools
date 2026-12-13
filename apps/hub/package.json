@@ -10,11 +10,12 @@
   },
   "dependencies": {
     "@splat-tools/contracts": "*",
-    "@splat-tools/io": "*",
-    "@splat-tools/viewer": "*",
-    "@splat-tools/merge": "*",
     "@splat-tools/flight": "*",
     "@splat-tools/inspect": "*",
-    "@splat-tools/play": "*"
+    "@splat-tools/io": "*",
+    "@splat-tools/merge": "*",
+    "@splat-tools/play": "*",
+    "@splat-tools/viewer": "*",
+    "posthog-js": "^1.458.9"
   }
 }

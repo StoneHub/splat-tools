@@ -49,6 +49,12 @@ const TOOLS = [
 const tray = createFileTray();
 let unmountCurrent: (() => void) | null = null;
 let mountEpoch = 0;
+const analyticsReady = import('./analytics')
+  .then(mod => {
+    mod.initAnalytics();
+    return mod;
+  })
+  .catch(() => null);
 
 function resolveRoute(pathname: string): RouteId {
   const clean = pathname.replace(/\/+$/, '') || '/';
@@ -133,6 +139,7 @@ function boot(): void {
       return;
     }
 
+    void analyticsReady.then(mod => mod?.trackToolMounted(route));
     stage.innerHTML = `<div class="loading-shell">Loading /${route}…</div>`;
 
     if (route === 'merge') {
