@@ -126,6 +126,7 @@ export class NedoDynamicStage {
   private readonly syncGroup: ThreeSyncGroup;
   private readonly elements: DynamicElement[] = [];
   private readonly layout: AtelierStageLayout;
+  private readonly gpuProfile: 'desktop' | 'mobile';
 
   private nextElemId = 1;
   private silkPaletteIdx = 0;
@@ -157,12 +158,14 @@ export class NedoDynamicStage {
     layout: AtelierStageLayout,
     safariShimActive: boolean,
     weightsSource: string,
+    gpuProfile: 'desktop' | 'mobile',
   ) {
     this.renderer = renderer;
     this.world = world;
     this.layout = layout;
     this.safariShimActive = safariShimActive;
     this.weightsSource = weightsSource;
+    this.gpuProfile = gpuProfile;
     this.dynamicsGroup.name = 'NedoDynamicElements';
 
     this.proxies = new ProxyColliderSystem(world);
@@ -182,33 +185,43 @@ export class NedoDynamicStage {
     shared?: {
       safariShimActive?: boolean;
       weightsAsset?: ResolvedWeightsAsset;
+      gpuProfile?: 'desktop' | 'mobile';
     },
   ): Promise<NedoDynamicStage> {
     const device = getWebGPUDevice(renderer);
-    let safariShimActive: boolean;
+    const gpuProfile = shared?.gpuProfile ?? 'desktop';
+    const isMobile = gpuProfile === 'mobile';
+    const useWebGpu = Boolean(device);
+
+    let safariShimActive = false;
     if (shared?.safariShimActive !== undefined) {
       safariShimActive = shared.safariShimActive;
-    } else {
+    } else if (device) {
       const forceShim =
         typeof window !== 'undefined' &&
         new URLSearchParams(window.location.search).get('safariAtomicShim') === '1';
       safariShimActive = await patchSafariAtomicCasIfNeeded(device, forceShim);
     }
+
     const weightsAsset =
-      shared?.weightsAsset ?? (await loadSameOriginNedoWeights(device, { precision: 'auto' }));
+      shared?.weightsAsset ??
+      (await loadSameOriginNedoWeights(device, {
+        precision: useWebGpu && !isMobile ? 'auto' : 'fp32',
+      }));
 
     const world = await createWorld({
-      device,
+      device: useWebGpu ? device : undefined,
+      backend: useWebGpu ? 'webgpu' : 'cpu-ref',
       weights: weightsAsset.bytes,
-      fixedDt: 1 / 240,
-      maxSubsteps: 5,
-      solverIterations: 5,
-      precision: weightsAsset.precision,
+      fixedDt: useWebGpu ? 1 / 240 : 1 / 120,
+      maxSubsteps: !useWebGpu ? 2 : isMobile ? 4 : 5,
+      solverIterations: !useWebGpu ? 3 : isMobile ? 4 : 5,
+      precision: useWebGpu ? weightsAsset.precision : 'fp32',
       gravity: [0, -9.81, 0],
       contact: {
         dat: true,
         datGamma: 0.85,
-        selfContact: true,
+        selfContact: useWebGpu,
         refreshMode: 'substep',
         analyticSurfaceContact: true,
         queryRadius: 0.018,
@@ -220,8 +233,25 @@ export class NedoDynamicStage {
         speedThreshold: 0.012,
         quietTime: 1.4,
       },
-      preloadPipelines: ['cloth', 'selfContact', 'trimesh', 'analyticSurface', 'telemetry'],
+      // On mobile Android Vulkan, avoid launching 52 compute pipeline compilations concurrently.
+      preloadPipelines: !useWebGpu
+        ? []
+        : isMobile
+          ? []
+          : ['cloth', 'selfContact', 'trimesh', 'analyticSurface', 'telemetry'],
     });
+
+    if (useWebGpu && isMobile) {
+      for (const group of [
+        'cloth',
+        'trimesh',
+        'analyticSurface',
+        'telemetry',
+        'selfContact',
+      ] as const) {
+        await world.warmPipelines([group]);
+      }
+    }
 
     const stage = new NedoDynamicStage(
       renderer,
@@ -229,9 +259,25 @@ export class NedoDynamicStage {
       layout,
       safariShimActive,
       weightsAsset.source,
+      gpuProfile,
     );
     stage.proxies.loadAtelierDefaultProxies(layout);
     return stage;
+  }
+
+  private getClothSegments(kind: 'silk' | 'linen' | 'curtain'): [number, number] {
+    if (this.world.backend === 'cpu-ref') {
+      if (kind === 'linen') return [10, 8];
+      return [10, 10];
+    }
+    if (this.gpuProfile === 'mobile') {
+      if (kind === 'linen') return [16, 14];
+      if (kind === 'curtain') return [16, 16];
+      return [16, 16];
+    }
+    if (kind === 'linen') return [24, 20];
+    if (kind === 'curtain') return [24, 22];
+    return [24, 24];
   }
 
   /**
@@ -243,6 +289,11 @@ export class NedoDynamicStage {
   public populateSr22Showcase(): void {
     // 1. Cobalt silk canopy cover dropping onto the SR-22 cockpit & gullwing doors
     this.dropSilkSheet([-0.15, 1.38, 0.56], 1.32, 1.32);
+    if (this.world.backend === 'cpu-ref') {
+      // Keep CPU fallback interactive by pairing 1 silk canopy drape with 1 paper sheet
+      this.tossPaperSheet([-1.15, 1.24, 0.35], [0.22, -0.06, 0.16]);
+      return;
+    }
     // 2. Linen cover draping over the right wing
     this.dropLinenDrape([1.15, 0.88, 0.46]);
     // 3. Flight-plan & blueprint paper sheets gliding onto the left wing & cowling
@@ -298,11 +349,12 @@ export class NedoDynamicStage {
     const tex = createSilkTexture(baseHex, accentHex);
     this.textures.push(tex);
 
+    const [segmentsX, segmentsY] = this.getClothSegments('silk');
     const grid = createClothGrid({
       width,
       height,
-      segmentsX: 24,
-      segmentsY: 24,
+      segmentsX,
+      segmentsY,
       center: c,
       orientation: 'xz',
       rotationY: (Math.random() - 0.5) * 0.4,
@@ -341,11 +393,12 @@ export class NedoDynamicStage {
     const tex = createLinenTexture();
     this.textures.push(tex);
 
+    const [segmentsX, segmentsY] = this.getClothSegments('linen');
     const grid = createClothGrid({
       width: 1.28,
       height: 0.96,
-      segmentsX: 24,
-      segmentsY: 20,
+      segmentsX,
+      segmentsY,
       center: c,
       orientation: 'xz',
       rotationY: (Math.random() - 0.5) * 0.16,
@@ -383,8 +436,7 @@ export class NedoDynamicStage {
     const railB = this.layout.curtainRail.b;
     const railWidth = Math.hypot(railB[0] - railA[0], railB[2] - railA[2]) * 0.94;
     const curtainHeight = Math.max(1.2, railA[1] - 0.06);
-    const segX = 24;
-    const segY = 22;
+    const [segX, segY] = this.getClothSegments('curtain');
 
     const midX = 0.5 * (railA[0] + railB[0]);
     const midY = railA[1] - curtainHeight * 0.5;
@@ -478,8 +530,8 @@ export class NedoDynamicStage {
     const tex = createPaperTexture(variant);
     this.textures.push(tex);
 
-    const segX = 8;
-    const segY = 10;
+    const segX = this.world.backend === 'cpu-ref' ? 6 : 8;
+    const segY = this.world.backend === 'cpu-ref' ? 8 : 10;
     const grid = createClothGrid({
       width: 0.28,
       height: 0.36,
@@ -598,8 +650,9 @@ export class NedoDynamicStage {
     // static Gaussian Splats (renderOrder = 20, depthTest = true, depthWrite = false)
     // depth-test against live cloth/paper!
     mesh.renderOrder = 10;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
+    const enableShadows = this.world.backend === 'webgpu' && this.gpuProfile === 'desktop';
+    mesh.castShadow = enableShadows;
+    mesh.receiveShadow = enableShadows;
     this.dynamicsGroup.add(mesh);
 
     const binding = createThreeBinding({

@@ -14,6 +14,9 @@ export interface PlayCommandContext {
     safariShimActive: boolean;
     weightsSource: string | null;
     weightsPrecision: 'f16' | 'fp32' | null;
+    backendKind?: 'webgpu' | 'webgl2';
+    gpuProfile?: 'desktop' | 'mobile';
+    fallbackReason?: string | null;
   };
 }
 
@@ -60,6 +63,9 @@ export function createPlayCommandRegistry(ctx: PlayCommandContext): ToolCommandR
           safariShimActive: meta.safariShimActive,
           weightsSource: meta.weightsSource,
           weightsPrecision: meta.weightsPrecision,
+          ...(meta.backendKind ? { backendKind: meta.backendKind } : {}),
+          ...(meta.gpuProfile ? { gpuProfile: meta.gpuProfile } : {}),
+          ...(meta.fallbackReason !== undefined ? { fallbackReason: meta.fallbackReason } : {}),
           ...(active ? active.getState() : {})
         };
       }

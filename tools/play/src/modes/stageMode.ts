@@ -59,9 +59,8 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
   if (host.isCancelled()) {
     return createCancelledController('stage', 'Stage');
   }
-  const atelierScene = getAtelierScene();
 
-  const initialScene = sr22Scene ?? atelierScene;
+  const initialScene = sr22Scene ?? getAtelierScene();
   let activeDemo: 'sr22' | 'atelier' | 'custom' = sr22Scene ? 'sr22' : 'atelier';
   let activeSceneName = sr22Scene ? 'Cirrus SR-22' : 'Atelier Room';
   let activeSceneFile = sr22Scene ? 'sr-22.splat' : 'atelier-procedural.splat';
@@ -91,7 +90,8 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
   try {
     stage = await NedoDynamicStage.create(renderer, DEFAULT_ATELIER_LAYOUT, {
       safariShimActive: runtime.safariShimActive,
-      weightsAsset: runtime.weightsAsset
+      weightsAsset: runtime.weightsAsset,
+      gpuProfile: runtime.gpuProfile
     });
   } catch (err) {
     splatStage.dispose();
@@ -174,13 +174,17 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
 
   const getStatusParts = (): string[] => {
     const s = stage.getStats();
+    const backendLabel =
+      runtime.backendKind === 'webgl2'
+        ? 'WEBGL2 CPU'
+        : `${s.backend.toUpperCase()} ${s.precision}`;
     return [
       'Stage',
       activeSceneName,
       `${(activeSplatCount / 1000).toFixed(0)}k splats`,
       `${s.colliderCount} colliders${s.manualPaneCount > 0 ? ` (${s.manualPaneCount} glass)` : ''}`,
       `${s.bodyCount} bodies`,
-      `${s.backend.toUpperCase()} ${s.precision}`
+      backendLabel
     ];
   };
 
@@ -284,6 +288,7 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
   };
 
   const applyAtelier = () => {
+    const atelierScene = getAtelierScene();
     setPickingMode(false);
     activeDemo = 'atelier';
     activeSceneName = 'Atelier Room';

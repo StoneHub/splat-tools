@@ -33,9 +33,12 @@ const FILL_LIGHT_DIR: ClothVec3 = [-0.6396, 0.3198, -0.7];
 export async function createClothMode(host: PlayModeHost): Promise<PlayModeController> {
   const { runtime, hudContainer } = host;
   const { scene, camera, orbit, renderer, device, canvas, weightsAsset } = runtime;
+  if (!device) {
+    throw new Error('Cloth mode requires WebGPU compute.');
+  }
 
   host.setStatus('Initializing Splat Cloth solver…');
-  const sim = new ClothSimulation(device, weightsAsset);
+  const sim = new ClothSimulation(device, weightsAsset, runtime.gpuProfile);
   await sim.init();
   if (host.isCancelled()) {
     sim.dispose();

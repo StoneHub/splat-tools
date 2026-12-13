@@ -149,6 +149,7 @@ export class WebGPUSplatMesh {
     material.depthTest = true;
     material.depthWrite = false;
     material.side = THREE.DoubleSide;
+    material.forceSinglePass = true;
     material.blending = THREE.NormalBlending;
     material.toneMapped = true;
 

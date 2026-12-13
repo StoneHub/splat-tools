@@ -7,7 +7,12 @@ import { CLOTH_PROJECT_WGSL } from '../modes/cloth/clothProjectWgsl';
 import { TET_SPLAT_DEFORM_WGSL } from '../modes/tet/tetDeformWgsl';
 import { BITONIC_SORT_WGSL } from './bitonicSortWgsl';
 import { SPLAT_GATHER_WGSL } from './splatGatherWgsl';
-import { buildWebGPUPerspectiveMatrix } from './playRuntime';
+import {
+  buildWebGPUPerspectiveMatrix,
+  checkWebGPUComputeLimits,
+  detectPlayGpuProfile,
+  selectWebGPUFeatures
+} from './playRuntime';
 import { PlayModeManager } from './modeManager';
 import { createPlayCommandRegistry } from './playCommands';
 import {
@@ -303,5 +308,66 @@ describe('@splat-tools/play — lazy mode manager, teardown & command bus', () =
     ]) {
       expect(wgsl).not.toContain('atomicCompareExchangeWeak');
     }
+  });
+
+  it('detects mobile/Android GPU profile and honors ?gpuProfile overrides', () => {
+    const androidUa =
+      'Mozilla/5.0 (Linux; Android 15; SM-F956U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36';
+    const desktopUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36';
+
+    expect(detectPlayGpuProfile(androidUa, '')).toBe('mobile');
+    expect(detectPlayGpuProfile(desktopUa, '')).toBe('desktop');
+    expect(detectPlayGpuProfile(desktopUa, '?gpuProfile=mobile')).toBe('mobile');
+    expect(detectPlayGpuProfile(androidUa, '?gpuProfile=desktop')).toBe('desktop');
+  });
+
+  it('validates minimum WebGPU compute limits required by nedo-web-sim', () => {
+    expect(
+      checkWebGPUComputeLimits({
+        maxStorageBuffersPerShaderStage: 8,
+        maxComputeWorkgroupStorageSize: 16384,
+        maxComputeInvocationsPerWorkgroup: 256,
+        maxComputeWorkgroupSizeX: 256
+      })
+    ).toEqual({ ok: true });
+
+    const compatMode = checkWebGPUComputeLimits({
+      maxStorageBuffersPerShaderStage: 4,
+      maxComputeWorkgroupStorageSize: 16384,
+      maxComputeInvocationsPerWorkgroup: 256,
+      maxComputeWorkgroupSizeX: 256
+    });
+    expect(compatMode.ok).toBe(false);
+    expect(compatMode.reason).toContain('maxStorageBuffersPerShaderStage');
+  });
+
+  it('selects conservative WebGPU features on mobile (fp32 default, no experimental features)', () => {
+    const allFeatures = new Set([
+      'shader-f16',
+      'depth32float-stencil8',
+      'float32-filterable',
+      'depth-clip-control',
+      'rg11b10ufloat-renderable',
+      'subgroups',
+      'dual-source-blending',
+      'timestamp-query'
+    ]);
+
+    const mobileDefault = selectWebGPUFeatures(allFeatures, 'mobile');
+    expect(mobileDefault).not.toContain('shader-f16');
+    expect(mobileDefault).not.toContain('subgroups');
+    expect(mobileDefault).not.toContain('timestamp-query');
+    expect(mobileDefault).toContain('depth32float-stencil8');
+
+    const mobileForcedF16 = selectWebGPUFeatures(allFeatures, 'mobile', 'f16');
+    expect(mobileForcedF16).toContain('shader-f16');
+
+    const desktopDefault = selectWebGPUFeatures(allFeatures, 'desktop');
+    expect(desktopDefault).toContain('shader-f16');
+    expect(desktopDefault).not.toContain('subgroups');
+
+    const desktopForcedFp32 = selectWebGPUFeatures(allFeatures, 'desktop', 'fp32');
+    expect(desktopForcedFp32).not.toContain('shader-f16');
   });
 });
