@@ -17,8 +17,8 @@ function parseCspDirectives(headers: string): Map<string, string[]> {
   return directives;
 }
 
-describe('@splat-tools/hub — Cloudflare Web Analytics CSP & tracker guardrails', () => {
-  it('minimally scopes CSP to edge-injected Cloudflare Web Analytics without relaxing unrelated directives', () => {
+describe('@splat-tools/hub — Analytics CSP & tracker guardrails', () => {
+  it('minimally scopes CSP to Cloudflare Web Analytics and bundled PostHog without relaxing unrelated directives', () => {
     const csp = parseCspDirectives(headersContent);
 
     expect(csp.get('default-src')).toEqual(["'self'"]);
@@ -30,7 +30,9 @@ describe('@splat-tools/hub — Cloudflare Web Analytics CSP & tracker guardrails
     expect(csp.get('connect-src')).toEqual([
       "'self'",
       'blob:',
-      'https://cloudflareinsights.com'
+      'https://cloudflareinsights.com',
+      'https://us.i.posthog.com',
+      'https://us-assets.i.posthog.com'
     ]);
     expect(csp.get('object-src')).toEqual(["'none'"]);
     expect(csp.get('base-uri')).toEqual(["'self'"]);
