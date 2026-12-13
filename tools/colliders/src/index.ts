@@ -65,8 +65,9 @@ export function mountColliders(root: HTMLElement, host: Host) {
   <section>${buttons(['Move', 'Rotate', 'Scale', 'Delete'])}</section>
   <section>${buttons(['Undo', 'Redo', 'Reset'])}</section><hr>
   <section>${buttons(['Tray flight', 'Clear flight'])}</section><small data-flight></small>
+  <small role="alert"></small>
   <section><button class="co-primary" data-action="Save to Tray">Save to Tray</button>${buttons(['Download'])}</section>
-  <small role="alert"></small></aside></div>`;
+  </aside></div>`;
   const get = <E extends HTMLElement = HTMLElement>(s: string) => root.querySelector<E>(s)!;
   const canvas = get<HTMLCanvasElement>('canvas'),
     view = get('.co-view'),
@@ -108,6 +109,18 @@ export function mountColliders(root: HTMLElement, host: Host) {
   gizmo.addEventListener('dragging-changed', (e) => {
     orbit.enabled = !e.value;
   });
+  const fit = () => {
+    const studio = get('.co-studio');
+    studio.style.height =
+      innerWidth <= 760
+        ? 'auto'
+        : Math.max(460, innerHeight - studio.getBoundingClientRect().top - window.scrollY - 16) + 'px';
+  };
+  fit();
+  const header = document.querySelector('.hub-bar');
+  const layout = new ResizeObserver(fit);
+  if (header) layout.observe(header);
+  window.addEventListener('resize', fit);
   const resize = new ResizeObserver(() => {
     const w = view.clientWidth,
       h = view.clientHeight;
@@ -566,6 +579,8 @@ export function mountColliders(root: HTMLElement, host: Host) {
     disposed = true;
     unregister();
     resize.disconnect();
+    layout.disconnect();
+    window.removeEventListener('resize', fit);
     orbit.dispose();
     gizmo.dispose();
     grid.dispose();
