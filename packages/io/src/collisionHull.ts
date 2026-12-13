@@ -28,6 +28,11 @@ export interface SplatCollisionHullOptions {
   isoLevel?: number;
   /** Separable 3D binomial blur passes (default 2). */
   blurPasses?: number;
+  /**
+   * Optional 3D morphological closing radius in meters (dilate -> erode on the voxel occupancy grid
+   * before Surface Nets) to bridge bounded low-opacity openings like glass windows (default 0 = off).
+   */
+  closingRadiusMeters?: number;
   /** Volume-preserving Taubin smoothing iterations (default 3). */
   smoothIterations?: number;
   /** Minimum vertices per connected component to prune floating noise blobs (default 24). */
@@ -65,6 +70,7 @@ export function extractSplatCollisionHull(
   const densityGain = options.densityGain ?? 1.35;
   const isoLevel = options.isoLevel ?? 0.42;
   const blurPasses = options.blurPasses ?? 2;
+  const closingRadiusMeters = Math.max(0, options.closingRadiusMeters ?? 0);
   const smoothIterations = options.smoothIterations ?? 3;
   const minComponentVertices = options.minComponentVertices ?? 24;
   const maxRadiusSq = options.maxRadiusXZ !== undefined ? options.maxRadiusXZ ** 2 : Infinity;
@@ -187,6 +193,27 @@ export function extractSplatCollisionHull(
   clearBoundary(field, nx, ny, nz);
 
   let temp = new Float32Array(totalVoxels);
+
+  // Optional 3D separable morphological closing (dilate -> erode) to bridge bounded transparent glass panes
+  const closingSteps =
+    closingRadiusMeters > 0 ? Math.min(4, Math.max(1, Math.round(closingRadiusMeters / h))) : 0;
+  if (closingSteps > 0) {
+    for (let step = 0; step < closingSteps; step++) {
+      morphPass(field, temp, nx, ny, nz, true);
+      const swap = field;
+      field = temp;
+      temp = swap;
+    }
+    clearBoundary(field, nx, ny, nz);
+    for (let step = 0; step < closingSteps; step++) {
+      morphPass(field, temp, nx, ny, nz, false);
+      const swap = field;
+      field = temp;
+      temp = swap;
+    }
+    clearBoundary(field, nx, ny, nz);
+  }
+
   for (let pass = 0; pass < blurPasses; pass++) {
     temp.fill(0);
     for (let z = 1; z < nz - 1; z++) {
@@ -475,6 +502,64 @@ export function computeSignedVolume(positions: Float32Array, indices: Uint32Arra
       az * (bx * cy - by * cx);
   }
   return vol6 / 6;
+}
+
+function morphPass(
+  src: Float32Array,
+  dst: Float32Array,
+  nx: number,
+  ny: number,
+  nz: number,
+  dilate: boolean
+): void {
+  const strideY = nx;
+  const strideZ = nx * ny;
+  const tmp1 = new Float32Array(src.length);
+  const tmp2 = new Float32Array(src.length);
+
+  // X pass
+  for (let z = 1; z < nz - 1; z++) {
+    const zOff = z * strideZ;
+    for (let y = 1; y < ny - 1; y++) {
+      const yzOff = zOff + y * strideY;
+      for (let x = 1; x < nx - 1; x++) {
+        const idx = yzOff + x;
+        const a = src[idx - 1];
+        const b = src[idx];
+        const c = src[idx + 1];
+        tmp1[idx] = dilate ? Math.max(a, b, c) : Math.min(a, b, c);
+      }
+    }
+  }
+  // Y pass
+  for (let z = 1; z < nz - 1; z++) {
+    const zOff = z * strideZ;
+    for (let y = 1; y < ny - 1; y++) {
+      const yzOff = zOff + y * strideY;
+      for (let x = 1; x < nx - 1; x++) {
+        const idx = yzOff + x;
+        const a = tmp1[idx - strideY];
+        const b = tmp1[idx];
+        const c = tmp1[idx + strideY];
+        tmp2[idx] = dilate ? Math.max(a, b, c) : Math.min(a, b, c);
+      }
+    }
+  }
+  // Z pass
+  dst.fill(0);
+  for (let z = 1; z < nz - 1; z++) {
+    const zOff = z * strideZ;
+    for (let y = 1; y < ny - 1; y++) {
+      const yzOff = zOff + y * strideY;
+      for (let x = 1; x < nx - 1; x++) {
+        const idx = yzOff + x;
+        const a = tmp2[idx - strideZ];
+        const b = tmp2[idx];
+        const c = tmp2[idx + strideZ];
+        dst[idx] = dilate ? Math.max(a, b, c) : Math.min(a, b, c);
+      }
+    }
+  }
 }
 
 function clearBoundary(field: Float32Array, nx: number, ny: number, nz: number): void {

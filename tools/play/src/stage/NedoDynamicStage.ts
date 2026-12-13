@@ -21,6 +21,8 @@ import {
 } from 'nedo-web-sim/three';
 import { DEFAULT_ATELIER_LAYOUT, type AtelierStageLayout } from '../splat/types';
 import { ProxyColliderSystem } from './ProxyColliderSystem';
+import { loadSameOriginNedoWeights } from './nedoWeights';
+import { patchSafariAtomicCasIfNeeded } from './safariWebGpuPatch';
 import {
   createCurtainTexture,
   createLinenTexture,
@@ -54,6 +56,7 @@ export interface StageStats {
   readonly triangleCount: number;
   readonly colliderCount: number;
   readonly trimeshCount: number;
+  readonly manualPaneCount: number;
   readonly lastEncodeMs: number;
   readonly simTime: number;
 }
@@ -116,6 +119,8 @@ export class NedoDynamicStage {
   public readonly world: World;
   public readonly proxies: ProxyColliderSystem;
   public readonly dynamicsGroup = new THREE.Group();
+  public readonly safariShimActive: boolean;
+  public readonly weightsSource: string;
 
   private readonly renderer: ThreeRendererLike;
   private readonly syncGroup: ThreeSyncGroup;
@@ -150,10 +155,14 @@ export class NedoDynamicStage {
     renderer: ThreeRendererLike,
     world: World,
     layout: AtelierStageLayout,
+    safariShimActive: boolean,
+    weightsSource: string,
   ) {
     this.renderer = renderer;
     this.world = world;
     this.layout = layout;
+    this.safariShimActive = safariShimActive;
+    this.weightsSource = weightsSource;
     this.dynamicsGroup.name = 'NedoDynamicElements';
 
     this.proxies = new ProxyColliderSystem(world);
@@ -172,12 +181,19 @@ export class NedoDynamicStage {
     layout: AtelierStageLayout = DEFAULT_ATELIER_LAYOUT,
   ): Promise<NedoDynamicStage> {
     const device = getWebGPUDevice(renderer);
+    const forceShim =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('safariAtomicShim') === '1';
+    const safariShimActive = await patchSafariAtomicCasIfNeeded(device, forceShim);
+    const weightsAsset = await loadSameOriginNedoWeights(device, { precision: 'auto' });
+
     const world = await createWorld({
       device,
+      weights: weightsAsset.bytes,
       fixedDt: 1 / 240,
       maxSubsteps: 5,
       solverIterations: 5,
-      precision: 'auto',
+      precision: weightsAsset.precision,
       gravity: [0, -9.81, 0],
       contact: {
         dat: true,
@@ -197,7 +213,13 @@ export class NedoDynamicStage {
       preloadPipelines: ['cloth', 'selfContact', 'trimesh', 'analyticSurface', 'telemetry'],
     });
 
-    const stage = new NedoDynamicStage(renderer, world, layout);
+    const stage = new NedoDynamicStage(
+      renderer,
+      world,
+      layout,
+      safariShimActive,
+      weightsAsset.source,
+    );
     stage.proxies.loadAtelierDefaultProxies(layout);
     return stage;
   }
@@ -870,6 +892,7 @@ export class NedoDynamicStage {
       triangleCount: s.triangleCount,
       colliderCount: s.colliderCount,
       trimeshCount: this.proxies.getTrimeshCount(),
+      manualPaneCount: this.proxies.getManualPanes().length,
       lastEncodeMs: s.lastEncodeMs,
       simTime: s.simTime,
     };

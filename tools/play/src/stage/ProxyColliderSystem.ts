@@ -13,14 +13,19 @@ import {
 } from 'three/tsl';
 import type { Collider, ColliderDescriptor, World } from 'nedo-web-sim';
 import {
+  decodeTrimeshBuffers,
   encodeTrimeshBuffers,
+  resolveColliderQuaternion,
+  validateColliderDocument,
   type ColliderDocumentV1,
-  type ColliderEntryV1
+  type ColliderEntryV1,
+  type Quat4
 } from '@splat-tools/contracts';
 import { extractSplatCollisionHull } from '@splat-tools/io';
 import type { AtelierStageLayout, GaussianSplatScene } from '../splat/types';
 import { DEFAULT_ATELIER_LAYOUT } from '../splat/types';
 import { computePedestalRadius } from '../splat/proceduralStage';
+import { isManualPaneEntry } from './manualPanes';
 
 export type ProxyKind = 'plane' | 'box' | 'cylinder' | 'sphere' | 'capsule' | 'trimesh';
 
@@ -31,8 +36,10 @@ export interface ProxyPlacement {
   label: string;
   kind: ProxyKind;
   position: [number, number, number];
-  /** Euler Y rotation in radians (for box / cylinder / trimesh / capsule). */
+  /** Euler Y rotation in radians (for box / cylinder / trimesh / capsule). Ignored if `rotation` is provided. */
   rotationY: number;
+  /** Optional full 3D unit quaternion [qx, qy, qz, qw] (used by oriented manual glass panes). */
+  rotation?: Quat4;
   /**
    * Shape dimensions (meters):
    * - plane: [width, 0, depth] (visual shadow-catcher extents; physics plane is infinite)
@@ -50,6 +57,8 @@ export interface ProxyPlacement {
   receivesShadow?: boolean;
   /** Whether this proxy writes to the proxy depth occluder mask (prevents floor shadows bleeding onto foreground props). */
   occludesFloorShadow?: boolean;
+  /** Optional semantic tags persisted in `colliders.json` (e.g. `['manual-pane', 'glass']`). */
+  tags?: string[];
   /** Optional custom watertight outward-CCW trimesh data (e.g., extracted directly from a Gaussian Splat scan!). */
   customTrimesh?: {
     positions: Float32Array;
@@ -202,6 +211,8 @@ export class ProxyColliderSystem {
   private nextId = 1;
   private debugMode: ProxyDebugMode = 'hidden';
   private selectedId: string | null = null;
+  private readonly undoStack: ProxyPlacement[][] = [];
+  private readonly maxUndoDepth = 32;
 
   // Shared materials for depth compositing & shadow-catching
   private readonly depthMaskMaterial: THREE.MeshBasicMaterial;
@@ -210,6 +221,8 @@ export class ProxyColliderSystem {
   private readonly debugSolidMaterial: THREE.MeshBasicMaterial;
   private readonly debugWireMaterial: THREE.LineBasicMaterial;
   private readonly debugWireSelectedMaterial: THREE.LineBasicMaterial;
+  private readonly glassSolidMaterial: THREE.MeshBasicMaterial;
+  private readonly glassWireMaterial: THREE.LineBasicMaterial;
 
   // Contact-AO uniforms (up to 8 dynamic contact blobs: xyz = center, radius = float)
   private readonly uAoCenters = Array.from({ length: MAX_CONTACT_AO_ANCHORS }, () =>
@@ -275,6 +288,21 @@ export class ProxyColliderSystem {
       transparent: true,
       opacity: 0.98,
       depthTest: false,
+      depthWrite: false,
+    });
+    this.glassSolidMaterial = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.24,
+      depthTest: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.glassWireMaterial = new THREE.LineBasicMaterial({
+      color: 0x67e8f9,
+      transparent: true,
+      opacity: 0.92,
+      depthTest: true,
       depthWrite: false,
     });
   }
@@ -419,7 +447,14 @@ export class ProxyColliderSystem {
    *   the SR-22 Gaussian Splat occupancy field via Surface Nets (~35ms, hugs the tapered
    *   dihedral wings, sloped nose cowling, propeller hub, open gullwing doors, fuselage, and tail!).
    */
-  public loadSr22Proxies(splatScene: GaussianSplatScene): void {
+  public loadSr22Proxies(splatScene: GaussianSplatScene, closingRadiusMeters = 0): void {
+    const preservedPanes = this.getManualPanes().map((m) => ({
+      ...m.placement,
+      position: [...m.placement.position] as [number, number, number],
+      rotation: m.placement.rotation ? ([...m.placement.rotation] as Quat4) : undefined,
+      dimensions: [...m.placement.dimensions] as [number, number, number],
+      tags: m.placement.tags ? [...m.placement.tags] : undefined
+    }));
     this.clearAll();
     this.addProxy({
       id: 'floor',
@@ -441,6 +476,7 @@ export class ProxyColliderSystem {
       densityGain: 2.5,
       isoLevel: 0.31,
       blurPasses: 1,
+      closingRadiusMeters,
       smoothIterations: 3,
       minComponentVertices: 18,
     });
@@ -462,13 +498,24 @@ export class ProxyColliderSystem {
         },
       });
     }
+
+    for (const pane of preservedPanes) {
+      this.addProxy(pane);
+    }
   }
 
   /**
    * Reconstructs a watertight GPU Flat-BVH `trimesh` collision proxy directly from ANY
    * loaded `.ply` / `.splat` scene and replaces the starter proxies with ground plane + hull.
    */
-  public loadAutoFittedSplatProxies(splatScene: GaussianSplatScene): boolean {
+  public loadAutoFittedSplatProxies(splatScene: GaussianSplatScene, closingRadiusMeters = 0): boolean {
+    const preservedPanes = this.getManualPanes().map((m) => ({
+      ...m.placement,
+      position: [...m.placement.position] as [number, number, number],
+      rotation: m.placement.rotation ? ([...m.placement.rotation] as Quat4) : undefined,
+      dimensions: [...m.placement.dimensions] as [number, number, number],
+      tags: m.placement.tags ? [...m.placement.tags] : undefined
+    }));
     this.clearAll();
     this.addProxy({
       id: 'floor',
@@ -490,6 +537,7 @@ export class ProxyColliderSystem {
       densityGain: 2.2,
       isoLevel: 0.34,
       blurPasses: 1,
+      closingRadiusMeters,
       smoothIterations: 3,
       minComponentVertices: 20,
     });
@@ -514,6 +562,9 @@ export class ProxyColliderSystem {
         indices: hull.indices,
       },
     });
+    for (const pane of preservedPanes) {
+      this.addProxy(pane);
+    }
     return true;
   }
 
@@ -556,11 +607,13 @@ export class ProxyColliderSystem {
       kind: input.kind,
       position: [...input.position] as [number, number, number],
       rotationY: input.rotationY,
+      rotation: input.rotation ? ([...input.rotation] as Quat4) : undefined,
       dimensions: [...input.dimensions] as [number, number, number],
       friction: input.friction,
       locked: input.locked ?? false,
       receivesShadow: input.receivesShadow ?? true,
       occludesFloorShadow: input.occludesFloorShadow ?? (input.kind !== 'plane'),
+      tags: input.tags ? [...input.tags] : undefined,
       customTrimesh: input.customTrimesh,
     };
 
@@ -600,13 +653,20 @@ export class ProxyColliderSystem {
     root.add(contactAoMesh);
 
     // Layer D: Debug Solid + Wireframe Overlay (renderOrder = 32)
-    const debugMesh = new THREE.Mesh(geometry, this.debugSolidMaterial);
+    const isManualPane = isManualPaneEntry(placement);
+    const debugMesh = new THREE.Mesh(
+      geometry,
+      isManualPane ? this.glassSolidMaterial : this.debugSolidMaterial,
+    );
     debugMesh.renderOrder = 31;
     debugMesh.userData.proxyId = placement.id;
     root.add(debugMesh);
 
     const edgesGeom = new THREE.EdgesGeometry(geometry, 20);
-    const debugWire = new THREE.LineSegments(edgesGeom, this.debugWireMaterial);
+    const debugWire = new THREE.LineSegments(
+      edgesGeom,
+      isManualPane ? this.glassWireMaterial : this.debugWireMaterial,
+    );
     debugWire.renderOrder = 32;
     root.add(debugWire);
 
@@ -689,7 +749,7 @@ export class ProxyColliderSystem {
       this.world.wakeAll();
     } else {
       // Fast live kinematic transform update (zero collider recreation!)
-      const quat = yawToQuat(p.rotationY);
+      const quat = resolveColliderQuaternion({ rotation: p.rotation, rotationY: p.rotationY });
       managed.collider.setTransform(p.position, quat);
       this.world.wakeAll();
     }
@@ -711,7 +771,7 @@ export class ProxyColliderSystem {
     return true;
   }
 
-  public clearAll(): void {
+  public clearAll(clearHistory = true): void {
     for (const managed of this.proxies.values()) {
       this.world.removeCollider(managed.collider);
       this.group.remove(managed.root);
@@ -720,6 +780,179 @@ export class ProxyColliderSystem {
     }
     this.proxies.clear();
     this.selectedId = null;
+    if (clearHistory) {
+      this.undoStack.length = 0;
+    }
+  }
+
+  private captureSnapshot(): ProxyPlacement[] {
+    return Array.from(this.proxies.values()).map((m) => ({
+      ...m.placement,
+      position: [...m.placement.position] as [number, number, number],
+      rotation: m.placement.rotation ? ([...m.placement.rotation] as Quat4) : undefined,
+      dimensions: [...m.placement.dimensions] as [number, number, number],
+      tags: m.placement.tags ? [...m.placement.tags] : undefined,
+      // Share immutable typed-array buffers across snapshots so undo stays fast & low-memory
+      customTrimesh: m.placement.customTrimesh,
+    }));
+  }
+
+  private pushUndoSnapshot(): void {
+    this.undoStack.push(this.captureSnapshot());
+    if (this.undoStack.length > this.maxUndoDepth) {
+      this.undoStack.shift();
+    }
+  }
+
+  public canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
+
+  public getManualPanes(): ManagedProxy[] {
+    return Array.from(this.proxies.values()).filter((m) => isManualPaneEntry(m.placement));
+  }
+
+  /**
+   * Adds or replaces a reversible manual glass/pane collider from a `ColliderEntryV1`,
+   * pushing a snapshot to the undo stack first.
+   */
+  public addManualPane(entry: ColliderEntryV1, recordUndo = true): ManagedProxy {
+    if (recordUndo) this.pushUndoSnapshot();
+    if (this.proxies.has(entry.id)) {
+      this.removeProxy(entry.id);
+    }
+    const managed = this.addProxy({
+      id: entry.id,
+      label: entry.label,
+      kind: entry.kind,
+      position: [...entry.position] as [number, number, number],
+      rotationY: entry.rotationY ?? 0,
+      rotation: entry.rotation ? ([...entry.rotation] as Quat4) : undefined,
+      dimensions: [...entry.dimensions] as [number, number, number],
+      friction: entry.friction ?? 0.35,
+      locked: entry.locked ?? false,
+      receivesShadow: entry.receivesShadow ?? false,
+      occludesFloorShadow: entry.occludesFloorShadow ?? false,
+      tags: entry.tags ? [...entry.tags] : ['manual-pane', 'glass'],
+    });
+    this.world.wakeAll();
+    return managed;
+  }
+
+  /**
+   * Removes a proxy collider by id while recording an undo snapshot.
+   */
+  public removeProxyWithUndo(id: string): boolean {
+    const existing = this.proxies.get(id);
+    if (!existing || existing.placement.locked) return false;
+    this.pushUndoSnapshot();
+    return this.removeProxy(id);
+  }
+
+  /**
+   * Removes all manual glass pane patches (`tags` includes `'manual-pane'`) while leaving
+   * the base hull and ground plane intact. Reversible via `undoLastEdit()`.
+   */
+  public resetManualPanes(): number {
+    const panes = this.getManualPanes();
+    if (panes.length === 0) return 0;
+    this.pushUndoSnapshot();
+    let removed = 0;
+    for (const pane of panes) {
+      if (this.removeProxy(pane.placement.id)) removed++;
+    }
+    this.world.wakeAll();
+    return removed;
+  }
+
+  /**
+   * Reverts the last manual collider edit (add pane, remove pane, reset panes, or import JSON).
+   */
+  public undoLastEdit(): boolean {
+    const prev = this.undoStack.pop();
+    if (!prev) return false;
+    this.clearAll(false);
+    for (const placement of prev) {
+      this.addProxy(placement);
+    }
+    this.world.wakeAll();
+    return true;
+  }
+
+  /**
+   * Raycasts against active proxy debug geometry (e.g. SR-22 BVH hull) to pick exact 3D
+   * window-frame anchor points during interactive 3-click glass pane patching.
+   */
+  public raycastProxySurface(raycaster: THREE.Raycaster): { point: THREE.Vector3; proxyId: string } | null {
+    const targets: THREE.Object3D[] = [];
+    for (const managed of this.proxies.values()) {
+      // Skip infinite ground plane when looking for elevated frame surfaces first, keep solids
+      if (managed.placement.kind !== 'plane') {
+        targets.push(managed.debugMesh);
+      }
+    }
+    const hits = raycaster.intersectObjects(targets, false);
+    if (hits.length > 0) {
+      const hit = hits[0];
+      return {
+        point: hit.point.clone(),
+        proxyId: String(hit.object.userData.proxyId ?? ''),
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Imports a `colliders.json` v1 document (backward-compatible with legacy v1 entries that omit
+   * `rotation` or `tags`), replacing active proxies while keeping the edit reversible via Undo.
+   */
+  public importColliderDocument(
+    doc: unknown,
+    recordUndo = true,
+  ): { ok: true; colliderCount: number; manualPaneCount: number } | { ok: false; errors: string[] } {
+    const check = validateColliderDocument(doc);
+    if (!check.ok || !check.value) {
+      return { ok: false, errors: check.errors };
+    }
+
+    if (recordUndo && this.proxies.size > 0) {
+      this.pushUndoSnapshot();
+    }
+    this.clearAll(false);
+
+    for (const entry of check.value.colliders) {
+      let customTrimesh: { positions: Float32Array; indices: Uint32Array } | undefined;
+      if (entry.kind === 'trimesh' && entry.mesh) {
+        const decoded = decodeTrimeshBuffers(entry.mesh);
+        if (decoded) {
+          customTrimesh = decoded;
+        }
+      }
+
+      this.addProxy({
+        id: entry.id,
+        label: entry.label,
+        kind: entry.kind,
+        position: [...entry.position] as [number, number, number],
+        rotationY: entry.rotationY ?? 0,
+        rotation: entry.rotation ? ([...entry.rotation] as Quat4) : undefined,
+        dimensions: [...entry.dimensions] as [number, number, number],
+        friction: entry.friction ?? 0.6,
+        locked: entry.locked ?? false,
+        receivesShadow: entry.receivesShadow ?? (entry.kind !== 'capsule' && !isManualPaneEntry(entry)),
+        occludesFloorShadow:
+          entry.occludesFloorShadow ?? (entry.kind !== 'plane' && !isManualPaneEntry(entry)),
+        tags: entry.tags ? [...entry.tags] : undefined,
+        customTrimesh,
+      });
+    }
+
+    this.world.wakeAll();
+    return {
+      ok: true,
+      colliderCount: this.proxies.size,
+      manualPaneCount: this.getManualPanes().length,
+    };
   }
 
   public setDebugMode(mode: ProxyDebugMode): void {
@@ -792,14 +1025,24 @@ export class ProxyColliderSystem {
 
   private syncProxyDebugVisibility(managed: ManagedProxy): void {
     const isSel = managed.placement.id === this.selectedId;
-    managed.debugWire.material = isSel ? this.debugWireSelectedMaterial : this.debugWireMaterial;
+    const isPane = isManualPaneEntry(managed.placement);
+    managed.debugWire.material = isSel
+      ? this.debugWireSelectedMaterial
+      : isPane
+        ? this.glassWireMaterial
+        : this.debugWireMaterial;
+    managed.debugMesh.material = isPane ? this.glassSolidMaterial : this.debugSolidMaterial;
     managed.debugWire.visible = this.debugMode !== 'hidden' || isSel;
-    managed.debugMesh.visible = this.debugMode === 'solid' || (isSel && this.debugMode !== 'hidden');
+    managed.debugMesh.visible =
+      this.debugMode === 'solid' ||
+      (isPane && this.debugMode === 'wireframe') ||
+      (isSel && this.debugMode !== 'hidden');
   }
 
   private applyRootTransform(root: THREE.Group, p: ProxyPlacement): void {
     root.position.set(p.position[0], p.position[1], p.position[2]);
-    root.rotation.set(0, p.rotationY, 0);
+    const q = resolveColliderQuaternion({ rotation: p.rotation, rotationY: p.rotationY });
+    root.quaternion.set(q[0], q[1], q[2], q[3]);
   }
 
   private buildProxyGeometry(p: ProxyPlacement): {
@@ -879,7 +1122,7 @@ export class ProxyColliderSystem {
     p: ProxyPlacement,
     trimeshData?: { positions: Float32Array; indices: Uint32Array },
   ): ColliderDescriptor {
-    const quat = yawToQuat(p.rotationY);
+    const quat = resolveColliderQuaternion({ rotation: p.rotation, rotationY: p.rotationY });
     switch (p.kind) {
       case 'plane':
         return {
@@ -918,14 +1161,13 @@ export class ProxyColliderSystem {
         };
       case 'capsule': {
         const halfLen = p.dimensions[1];
-        const cosY = Math.cos(p.rotationY);
-        const sinY = Math.sin(p.rotationY);
-        const dx = cosY * halfLen;
-        const dz = -sinY * halfLen;
+        const axis = new THREE.Vector3(halfLen, 0, 0).applyQuaternion(
+          new THREE.Quaternion(quat[0], quat[1], quat[2], quat[3]),
+        );
         return {
           type: 'capsule',
-          a: [p.position[0] - dx, p.position[1], p.position[2] - dz],
-          b: [p.position[0] + dx, p.position[1], p.position[2] + dz],
+          a: [p.position[0] - axis.x, p.position[1] - axis.y, p.position[2] - axis.z],
+          b: [p.position[0] + axis.x, p.position[1] + axis.y, p.position[2] + axis.z],
           radius: p.dimensions[0],
           friction: p.friction,
           label: p.label,
@@ -954,12 +1196,13 @@ export class ProxyColliderSystem {
         label: p.label,
         kind: p.kind,
         position: [...p.position] as [number, number, number],
-        rotationY: p.rotationY,
+        ...(p.rotation ? { rotation: [...p.rotation] as Quat4 } : { rotationY: p.rotationY }),
         dimensions: [...p.dimensions] as [number, number, number],
         friction: p.friction,
         ...(p.locked ? { locked: true } : {}),
         ...(p.receivesShadow !== undefined ? { receivesShadow: p.receivesShadow } : {}),
         ...(p.occludesFloorShadow !== undefined ? { occludesFloorShadow: p.occludesFloorShadow } : {}),
+        ...(p.tags && p.tags.length > 0 ? { tags: [...p.tags] } : {}),
       };
       if (p.kind === 'trimesh' && managed.trimeshData) {
         entry.maxQueryDist = 0.14;
@@ -987,12 +1230,9 @@ export class ProxyColliderSystem {
     this.debugSolidMaterial.dispose();
     this.debugWireMaterial.dispose();
     this.debugWireSelectedMaterial.dispose();
+    this.glassSolidMaterial.dispose();
+    this.glassWireMaterial.dispose();
   }
-}
-
-function yawToQuat(yaw: number): [number, number, number, number] {
-  const half = yaw * 0.5;
-  return [0, Math.sin(half), 0, Math.cos(half)];
 }
 
 function clampJs(v: number, lo: number, hi: number): number {

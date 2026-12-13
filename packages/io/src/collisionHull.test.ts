@@ -81,4 +81,45 @@ describe('extractSplatCollisionHull & buildColliderDocumentFromSplat', () => {
     };
     expect(evaluateFlightClearance(goodFlight, document, { samples: 36 }).ok).toBe(true);
   });
+
+  it('seals a bounded window opening when closingRadiusMeters > 0 while leaving it open at 0', () => {
+    // Build a 1.0m x 1.0m solid vertical wall frame centered at (0, 1.0, 0) with a 0.24m x 0.24m
+    // transparent glass aperture in the middle!
+    const pts: number[] = [];
+    const scales: number[] = [];
+    const opacities: number[] = [];
+    for (let x = -0.5; x <= 0.5; x += 0.05) {
+      for (let y = 0.5; y <= 1.5; y += 0.05) {
+        if (Math.abs(x) < 0.12 && Math.abs(y - 1.0) < 0.12) continue; // clear glass hole
+        for (let z = -0.04; z <= 0.04; z += 0.04) {
+          pts.push(x, y, z);
+          scales.push(0.035, 0.035, 0.035);
+          opacities.push(0.95);
+        }
+      }
+    }
+    const frameCloud = {
+      count: pts.length / 3,
+      positions: Float32Array.from(pts),
+      scales: Float32Array.from(scales),
+      opacities: Float32Array.from(opacities)
+    };
+
+    const unclosed = buildColliderDocumentFromSplat(frameCloud, {
+      voxelSize: 0.06,
+      minY: 0.1,
+      blurPasses: 1,
+      closingRadiusMeters: 0
+    });
+    const closed = buildColliderDocumentFromSplat(frameCloud, {
+      voxelSize: 0.06,
+      minY: 0.1,
+      blurPasses: 1,
+      closingRadiusMeters: 0.12
+    });
+
+    // Center of glass opening [0, 1.0, 0] is OUTSIDE when closing=0 and INSIDE when closing=0.12m!
+    expect(queryPointClearance([0, 1.0, 0], unclosed.document).inside).toBe(false);
+    expect(queryPointClearance([0, 1.0, 0], closed.document).inside).toBe(true);
+  });
 });
