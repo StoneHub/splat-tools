@@ -735,16 +735,7 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
 
     if (btn === trayCollidersBtn) {
       const f = host?.getTrayFiles().find((x) => /colliders.*\.json$/i.test(x.name));
-      if (f) {
-        void f.text().then((txt) => {
-          const parsed = validateColliderDocument(JSON.parse(txt));
-          if (parsed.ok) {
-            activeColliders = parsed.value;
-            colliderJsonArea.value = txt;
-            syncFlightState();
-          }
-        });
-      }
+      if (f) void importShell(f);
       return;
     }
 
@@ -829,15 +820,14 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
     openSplatInput.value = '';
   });
 
-  colliderFileInput.addEventListener('change', async () => {
-    const f = colliderFileInput.files?.[0];
-    if (!f) return;
+  async function importShell(f: File) {
     try {
       const txt = await f.text();
       const parsed = validateColliderDocument(JSON.parse(txt));
       if (parsed.ok) {
         activeColliders = parsed.value;
         colliderJsonArea.value = txt;
+        status3dEl.textContent = activeSceneName + ' · ' + f.name + ' · ' + parsed.value.colliders.length + ' colliders';
         syncFlightState();
       } else {
         clearanceEl.className = 'fl-pill clip';
@@ -847,6 +837,11 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
       clearanceEl.className = 'fl-pill clip';
       clearanceEl.textContent = `JSON error: ${err instanceof Error ? err.message : String(err)}`;
     }
+  }
+  colliderFileInput.addEventListener('change', () => {
+    const f = colliderFileInput.files?.[0];
+    if (f) void importShell(f);
+    colliderFileInput.value = '';
   });
 
   void boot3D().catch((err) => {

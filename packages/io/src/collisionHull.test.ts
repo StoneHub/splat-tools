@@ -123,3 +123,13 @@ describe('extractSplatCollisionHull & buildColliderDocumentFromSplat', () => {
     expect(queryPointClearance([0, 1.0, 0], closed.document).inside).toBe(true);
   });
 });
+
+it('does not erode the outer extents when closing four cells of internal gaps', () => {
+  const cloud = makeSyntheticSplatSphere();
+  const base = extractSplatCollisionHull(cloud, {voxelSize: .05});
+  const sealed = extractSplatCollisionHull(cloud, {voxelSize: .05, closingRadiusMeters: .2});
+  for (let axis=0; axis<3; axis++) {
+    expect(sealed.bounds.min[axis]).toBeLessThanOrEqual(base.bounds.min[axis]+.025);
+    expect(sealed.bounds.max[axis]).toBeGreaterThanOrEqual(base.bounds.max[axis]-.025);
+  }
+});
