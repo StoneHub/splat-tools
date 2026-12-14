@@ -25,6 +25,69 @@ import {
 let cachedSr22Scene: GaussianSplatScene | null | undefined;
 let cachedAtelierScene: GaussianSplatScene | null = null;
 
+/**
+ * Deterministically decimates a splat scene to at most `maxCount` splats by visual weight
+ * (`opacity * max(scale)`), keeping mobile WebGPU and WebGL2 fill-rate / CPU sorting fast
+ * without altering the full-resolution scene used for collision hull extraction.
+ */
+export function decimateSplatScene(
+  scene: GaussianSplatScene,
+  maxCount: number
+): GaussianSplatScene {
+  if (scene.count <= maxCount || maxCount <= 0) return scene;
+  const n = scene.count;
+  const indices = new Uint32Array(n);
+  const weights = new Float32Array(n);
+  const { scales, opacities } = scene;
+  for (let i = 0; i < n; i++) {
+    indices[i] = i;
+    const i3 = i * 3;
+    const maxS = Math.max(scales[i3], scales[i3 + 1], scales[i3 + 2]);
+    weights[i] = opacities[i] * Math.min(maxS, 0.4);
+  }
+  indices.sort((a, b) => weights[b] - weights[a]);
+
+  const positions = new Float32Array(maxCount * 3);
+  const outScales = new Float32Array(maxCount * 3);
+  const rotations = new Float32Array(maxCount * 4);
+  const colors = new Float32Array(maxCount * 3);
+  const outOpacities = new Float32Array(maxCount);
+
+  for (let k = 0; k < maxCount; k++) {
+    const src = indices[k];
+    const d3 = k * 3;
+    const s3 = src * 3;
+    const d4 = k * 4;
+    const s4 = src * 4;
+    positions[d3] = scene.positions[s3];
+    positions[d3 + 1] = scene.positions[s3 + 1];
+    positions[d3 + 2] = scene.positions[s3 + 2];
+    outScales[d3] = scales[s3];
+    outScales[d3 + 1] = scales[s3 + 1];
+    outScales[d3 + 2] = scales[s3 + 2];
+    rotations[d4] = scene.rotations[s4];
+    rotations[d4 + 1] = scene.rotations[s4 + 1];
+    rotations[d4 + 2] = scene.rotations[s4 + 2];
+    rotations[d4 + 3] = scene.rotations[s4 + 3];
+    colors[d3] = scene.colors[s3];
+    colors[d3 + 1] = scene.colors[s3 + 1];
+    colors[d3 + 2] = scene.colors[s3 + 2];
+    outOpacities[k] = opacities[src];
+  }
+
+  return {
+    name: scene.name,
+    sourceFormat: scene.sourceFormat,
+    count: maxCount,
+    positions,
+    scales: outScales,
+    rotations,
+    colors,
+    opacities: outOpacities,
+    bounds: scene.bounds
+  };
+}
+
 async function getSr22Scene(): Promise<GaussianSplatScene | null> {
   if (cachedSr22Scene !== undefined) return cachedSr22Scene;
   try {
@@ -60,11 +123,27 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
     return createCancelledController('stage', 'Stage');
   }
 
+  const maxDisplaySplats =
+    runtime.backendKind === 'webgl2'
+      ? 36000
+      : runtime.gpuProfile === 'mobile'
+        ? 60000
+        : Infinity;
+  const maxSplatRadiusPx =
+    runtime.backendKind === 'webgl2'
+      ? 150
+      : runtime.gpuProfile === 'mobile'
+        ? 180
+        : 420;
+  const toDisplayScene = (s: GaussianSplatScene): GaussianSplatScene =>
+    decimateSplatScene(s, maxDisplaySplats);
+
   const initialScene = sr22Scene ?? getAtelierScene();
+  const initialDisplayScene = toDisplayScene(initialScene);
   let activeDemo: 'sr22' | 'atelier' | 'custom' = sr22Scene ? 'sr22' : 'atelier';
   let activeSceneName = sr22Scene ? 'Cirrus SR-22' : 'Atelier Room';
   let activeSceneFile = sr22Scene ? 'sr-22.splat' : 'atelier-procedural.splat';
-  let activeSplatCount = initialScene.count;
+  let activeSplatCount = initialDisplayScene.count;
   let customScene: GaussianSplatScene | null = null;
   let sealRadiusMeters = DEFAULT_GAP_FILL_RADIUS_METERS;
   let debugMode: ProxyDebugMode = 'hidden';
@@ -78,11 +157,12 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
   };
   let disposed = false;
 
-  const splatStage = new WebGPUSplatMesh(initialScene, {
+  const splatStage = new WebGPUSplatMesh(initialDisplayScene, {
     splatScale: 1.0,
     opacityScale: 1.0,
     depthBias: 0.00018,
-    renderOrder: 20
+    renderOrder: 20,
+    maxRadiusPx: maxSplatRadiusPx
   });
 
   host.setStatus('Building NeDO stage physics…');
@@ -176,7 +256,9 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
     const s = stage.getStats();
     const backendLabel =
       runtime.backendKind === 'webgl2'
-        ? 'WEBGL2 CPU'
+        ? runtime.fallbackReason
+          ? `WEBGL2 CPU (${runtime.fallbackReason})`
+          : 'WEBGL2 CPU'
         : `${s.backend.toUpperCase()} ${s.precision}`;
     return [
       'Stage',
@@ -262,11 +344,12 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
 
   const applySr22 = () => {
     if (!sr22Scene) return;
+    const displayScene = toDisplayScene(sr22Scene);
     setPickingMode(false);
     activeDemo = 'sr22';
     activeSceneName = 'Cirrus SR-22';
     activeSceneFile = 'sr-22.splat';
-    activeSplatCount = sr22Scene.count;
+    activeSplatCount = displayScene.count;
     setActiveButtons('[data-scene]', 'data-scene', 'sr22');
     runtime.configureCamera([3.45, 1.72, 2.65], [-0.12, 0.56, 0.38], {
       fov: 45,
@@ -277,7 +360,7 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
       maxPolarAngle: Math.PI * 0.495,
       dampingFactor: 0.06
     });
-    splatStage.setScene(sr22Scene);
+    splatStage.setScene(displayScene);
     splatStage.update(camera, runtime.viewportWidth, runtime.viewportHeight, true);
     stage.clearDynamics();
     stage.proxies.loadSr22Proxies(sr22Scene, sealRadiusMeters);
@@ -289,11 +372,12 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
 
   const applyAtelier = () => {
     const atelierScene = getAtelierScene();
+    const displayScene = toDisplayScene(atelierScene);
     setPickingMode(false);
     activeDemo = 'atelier';
     activeSceneName = 'Atelier Room';
     activeSceneFile = 'atelier-procedural.splat';
-    activeSplatCount = atelierScene.count;
+    activeSplatCount = displayScene.count;
     setActiveButtons('[data-scene]', 'data-scene', 'atelier');
     runtime.configureCamera([-0.65, 1.72, 3.15], [0.15, 0.92, -0.05], {
       fov: 45,
@@ -304,7 +388,7 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
       maxPolarAngle: Math.PI * 0.495,
       dampingFactor: 0.06
     });
-    splatStage.setScene(atelierScene);
+    splatStage.setScene(displayScene);
     splatStage.update(camera, runtime.viewportWidth, runtime.viewportHeight, true);
     stage.clearDynamics();
     stage.proxies.loadAtelierDefaultProxies(DEFAULT_ATELIER_LAYOUT);
@@ -360,12 +444,13 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
     const buf = await file.arrayBuffer();
     if (disposed) return;
     const parsed = parseSplatFile(buf, file.name, { normalize: true, flipY: true });
+    const displayScene = toDisplayScene(parsed);
     setPickingMode(false);
     activeDemo = 'custom';
     customScene = parsed;
     activeSceneName = file.name.replace(/\.(ply|splat)$/i, '');
     activeSceneFile = file.name;
-    activeSplatCount = parsed.count;
+    activeSplatCount = displayScene.count;
     setActiveButtons('[data-scene]', 'data-scene', '');
     runtime.configureCamera([2.4, 1.5, 2.4], [0, 0.65, 0], {
       fov: 45,
@@ -376,7 +461,7 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
       maxPolarAngle: Math.PI * 0.495,
       dampingFactor: 0.06
     });
-    splatStage.setScene(parsed);
+    splatStage.setScene(displayScene);
     splatStage.update(camera, runtime.viewportWidth, runtime.viewportHeight, true);
     stage.clearDynamics();
     stage.proxies.loadAutoFittedSplatProxies(parsed, sealRadiusMeters);

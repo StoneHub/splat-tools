@@ -168,7 +168,10 @@ export class NedoDynamicStage {
     this.gpuProfile = gpuProfile;
     this.dynamicsGroup.name = 'NedoDynamicElements';
 
-    this.proxies = new ProxyColliderSystem(world);
+    this.proxies = new ProxyColliderSystem(world, {
+      shadowsEnabled: world.backend === 'webgpu' && gpuProfile === 'desktop',
+      contactAoEnabled: world.backend === 'webgpu',
+    });
     this.syncGroup = createThreeSyncGroup({
       renderer,
       world,
@@ -213,9 +216,9 @@ export class NedoDynamicStage {
       device: useWebGpu ? device : undefined,
       backend: useWebGpu ? 'webgpu' : 'cpu-ref',
       weights: weightsAsset.bytes,
-      fixedDt: useWebGpu ? 1 / 240 : 1 / 120,
-      maxSubsteps: !useWebGpu ? 2 : isMobile ? 4 : 5,
-      solverIterations: !useWebGpu ? 3 : isMobile ? 4 : 5,
+      fixedDt: useWebGpu ? 1 / 240 : 1 / 60,
+      maxSubsteps: !useWebGpu ? 1 : isMobile ? 4 : 5,
+      solverIterations: !useWebGpu ? 2 : isMobile ? 4 : 5,
       precision: useWebGpu ? weightsAsset.precision : 'fp32',
       gravity: [0, -9.81, 0],
       contact: {
@@ -267,8 +270,8 @@ export class NedoDynamicStage {
 
   private getClothSegments(kind: 'silk' | 'linen' | 'curtain'): [number, number] {
     if (this.world.backend === 'cpu-ref') {
-      if (kind === 'linen') return [10, 8];
-      return [10, 10];
+      if (kind === 'linen') return [8, 6];
+      return [8, 8];
     }
     if (this.gpuProfile === 'mobile') {
       if (kind === 'linen') return [16, 14];
@@ -530,8 +533,8 @@ export class NedoDynamicStage {
     const tex = createPaperTexture(variant);
     this.textures.push(tex);
 
-    const segX = this.world.backend === 'cpu-ref' ? 6 : 8;
-    const segY = this.world.backend === 'cpu-ref' ? 8 : 10;
+    const segX = this.world.backend === 'cpu-ref' ? 4 : 8;
+    const segY = this.world.backend === 'cpu-ref' ? 5 : 10;
     const grid = createClothGrid({
       width: 0.28,
       height: 0.36,
@@ -617,8 +620,9 @@ export class NedoDynamicStage {
     threeMaterial: THREE.Material;
     windSensitivity: number;
   }): DynamicElement {
-    // Enforce reasonable max active bodies to keep 60 FPS rock-solid
-    if (this.elements.length >= 14) {
+    // Enforce reasonable max active bodies to keep frame rate responsive
+    const maxBodies = this.world.backend === 'cpu-ref' ? 4 : this.gpuProfile === 'mobile' ? 8 : 14;
+    if (this.elements.length >= maxBodies) {
       const oldestNonCurtain = this.elements.findIndex((e) => e.kind !== 'curtain');
       if (oldestNonCurtain !== -1) {
         this.removeElementAt(oldestNonCurtain);
@@ -727,7 +731,7 @@ export class NedoDynamicStage {
     this.applyAerodynamicAndBreezeForces();
 
     const substeps = this.syncGroup.advanceAndSync(dt);
-    if (substeps > 0) {
+    if (substeps > 0 && this.world.backend === 'webgpu') {
       this.telemetryFrameCounter++;
       if (this.telemetryFrameCounter % 3 === 0 && !this.telemetryInFlight && this.elements.length > 0) {
         this.pollTelemetryForContactAo();

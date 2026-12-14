@@ -469,13 +469,44 @@ it('closes the SR-22 windows by default and leaves the open doorways passable', 
   }
 });
 
-it('falls back from trimesh BVH to analytic colliders on NeDO cpu-ref without throwing', async () => {
-  const world = await createWorld({ backend: 'cpu-ref' });
+it('falls back from trimesh BVH to analytic SR-22 wing+fuselage colliders on NeDO cpu-ref so Drop Linen lands on the right wing', async () => {
+  const world = await createWorld({
+    backend: 'cpu-ref',
+    fixedDt: 1 / 60,
+    maxSubsteps: 1,
+    solverIterations: 2,
+    gravity: [0, -9.81, 0],
+    contact: { dat: true, datGamma: 0.85, selfContact: false, analyticSurfaceContact: true }
+  });
   const proxies = new ProxyColliderSystem(world);
   try {
     expect(() => proxies.loadSr22Proxies(makeSplatBall())).not.toThrow();
-    expect(proxies.getProxy('sr22-hull')).toBeDefined();
-    expect(proxies.getProxy('sr22-hull')!.collider.type).toBe('capsule');
+    const hull = proxies.getProxy('sr22-hull')!;
+    expect(hull).toBeDefined();
+    expect(hull.collider.type).toBe('capsule');
+    expect(hull.extraColliders).toHaveLength(3);
+
+    // Drop a linen sheet directly above the right wing ([1.15, 0.88, 0.46]) and step 60 frames (1.0 s)
+    const linenGrid = createClothGrid({
+      width: 1.28,
+      height: 0.96,
+      segmentsX: 8,
+      segmentsY: 6,
+      center: [1.15, 0.88, 0.46],
+      orientation: 'xz'
+    });
+    const linen = world.addCloth({
+      positions: linenGrid.positions,
+      triangles: linenGrid.triangles,
+      material: ClothPresets.cotton,
+      label: 'Right Wing Linen'
+    });
+    world.step(60);
+    const [tel] = await world.readTelemetry();
+    // Right wing sits at y ≈ 0.44..0.50 m; linen must stay supported on the wing (not fall to floor y ≈ 0).
+    expect(tel.centerOfMass[1]).toBeGreaterThan(0.35);
+    expect(tel.aabbMax[1]).toBeGreaterThan(0.42);
+    world.removeBody(linen);
 
     expect(() => proxies.loadAtelierDefaultProxies()).not.toThrow();
     expect(proxies.getProxy('pedestal')).toBeDefined();

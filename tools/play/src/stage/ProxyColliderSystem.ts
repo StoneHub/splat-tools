@@ -69,6 +69,7 @@ export interface ProxyPlacement {
 export interface ManagedProxy {
   readonly placement: ProxyPlacement;
   collider: Collider;
+  extraColliders?: Collider[];
   readonly root: THREE.Group;
   readonly depthMaskMesh: THREE.Mesh | null;
   readonly shadowMesh: THREE.Mesh;
@@ -234,9 +235,19 @@ export class ProxyColliderSystem {
   private readonly uAoStrength = uniform(0.36);
 
   private shadowStrength = 0.42;
+  private readonly shadowsEnabled: boolean;
+  private readonly contactAoEnabled: boolean;
 
-  constructor(world: World) {
+  constructor(
+    world: World,
+    options?: {
+      shadowsEnabled?: boolean;
+      contactAoEnabled?: boolean;
+    },
+  ) {
     this.world = world;
+    this.shadowsEnabled = options?.shadowsEnabled ?? true;
+    this.contactAoEnabled = options?.contactAoEnabled ?? true;
     this.group.name = 'ProxyColliderSystem';
 
     // 1. Depth Mask material (renderOrder = 22): MUST set `transparent: true` so Three.js
@@ -614,15 +625,19 @@ export class ProxyColliderSystem {
     const { geometry, trimeshData } = this.buildProxyGeometry(placement);
     const colliderDesc = this.buildColliderDescriptor(placement, trimeshData);
     const collider = this.world.addCollider(colliderDesc);
+    const extraDescriptors = this.buildExtraCpuRefColliders(placement);
+    const extraColliders = extraDescriptors.length > 0
+      ? extraDescriptors.map((d) => this.world.addCollider(d))
+      : undefined;
 
     const root = new THREE.Group();
     root.name = `Proxy(${placement.id})`;
     root.userData.proxyId = placement.id;
     this.applyRootTransform(root, placement);
 
-    // Layer A: Depth Mask (renderOrder = 22)
+    // Layer A: Depth Mask (renderOrder = 22) — only needed when shadows or contact-AO render
     let depthMaskMesh: THREE.Mesh | null = null;
-    if (placement.occludesFloorShadow) {
+    if (placement.occludesFloorShadow && (this.shadowsEnabled || this.contactAoEnabled)) {
       depthMaskMesh = new THREE.Mesh(geometry, this.depthMaskMaterial);
       depthMaskMesh.renderOrder = 22;
       depthMaskMesh.castShadow = false;
@@ -634,8 +649,8 @@ export class ProxyColliderSystem {
     const shadowMesh = new THREE.Mesh(geometry, this.shadowCatcherMaterial);
     shadowMesh.renderOrder = 25;
     shadowMesh.castShadow = false;
-    shadowMesh.receiveShadow = Boolean(placement.receivesShadow);
-    shadowMesh.visible = Boolean(placement.receivesShadow);
+    shadowMesh.receiveShadow = this.shadowsEnabled && Boolean(placement.receivesShadow);
+    shadowMesh.visible = this.shadowsEnabled && Boolean(placement.receivesShadow);
     root.add(shadowMesh);
 
     // Layer C: Proximity Contact-AO Overlay (renderOrder = 26)
@@ -643,7 +658,7 @@ export class ProxyColliderSystem {
     contactAoMesh.renderOrder = 26;
     contactAoMesh.castShadow = false;
     contactAoMesh.receiveShadow = false;
-    contactAoMesh.visible = Boolean(placement.receivesShadow);
+    contactAoMesh.visible = this.contactAoEnabled && Boolean(placement.receivesShadow);
     root.add(contactAoMesh);
 
     // Layer D: Debug Solid + Wireframe Overlay (renderOrder = 32)
@@ -667,6 +682,7 @@ export class ProxyColliderSystem {
     const managed: ManagedProxy = {
       placement,
       collider,
+      extraColliders,
       root,
       depthMaskMesh,
       shadowMesh,
@@ -742,7 +758,14 @@ export class ProxyColliderSystem {
       oldWireGeom.dispose();
 
       this.world.removeCollider(managed.collider);
+      if (managed.extraColliders) {
+        for (const extra of managed.extraColliders) this.world.removeCollider(extra);
+      }
       managed.collider = this.world.addCollider(this.buildColliderDescriptor(p, trimeshData));
+      const extraDescs = this.buildExtraCpuRefColliders(p);
+      managed.extraColliders = extraDescs.length > 0
+        ? extraDescs.map((d) => this.world.addCollider(d))
+        : undefined;
       this.world.wakeAll();
     } else {
       // Fast live kinematic transform update (zero collider recreation!)
@@ -754,6 +777,9 @@ export class ProxyColliderSystem {
 
   private releaseProxy(managed: ManagedProxy): void {
     this.world.removeCollider(managed.collider);
+    if (managed.extraColliders) {
+      for (const extra of managed.extraColliders) this.world.removeCollider(extra);
+    }
     this.group.remove(managed.root);
     managed.shadowMesh.geometry.dispose();
     managed.debugWire.geometry.dispose();
@@ -1133,6 +1159,48 @@ export class ProxyColliderSystem {
         };
       }
     }
+  }
+
+  /**
+   * Analytic companion colliders for multi-part trimeshes (e.g. SR-22 wings + tailplane)
+   * when NeDO runs on the `cpu-ref` backend where GPU Flat-BVH trimesh is unavailable.
+   */
+  private buildExtraCpuRefColliders(p: ProxyPlacement): ColliderDescriptor[] {
+    if (this.world.backend !== 'cpu-ref' || p.kind !== 'trimesh' || p.id !== 'sr22-hull') {
+      return [];
+    }
+    // Measured directly against sr-22.splat:
+    // - Right wing (+X): x in [0.25..2.85], z in [0.20..0.88], dihedral +0.072 rad around Z
+    // - Left wing (-X):  x in [-2.70..-0.34], z in [0.26..0.94], dihedral -0.062 rad around Z
+    // - Tailboom + horizontal stabilizer: centered around x=-0.17, z=-1.30
+    const rightWingHalfRoll = 0.072 * 0.5;
+    const leftWingHalfRoll = -0.062 * 0.5;
+    return [
+      {
+        type: 'box',
+        center: [1.55, 0.44, 0.54],
+        halfExtents: [1.30, 0.06, 0.34],
+        rotation: [0, 0, Math.sin(rightWingHalfRoll), Math.cos(rightWingHalfRoll)],
+        friction: p.friction,
+        label: 'SR-22 Right Wing (Analytic)',
+      },
+      {
+        type: 'box',
+        center: [-1.52, 0.45, 0.60],
+        halfExtents: [1.18, 0.06, 0.34],
+        rotation: [0, 0, Math.sin(leftWingHalfRoll), Math.cos(leftWingHalfRoll)],
+        friction: p.friction,
+        label: 'SR-22 Left Wing (Analytic)',
+      },
+      {
+        type: 'box',
+        center: [-0.17, 0.58, -1.30],
+        halfExtents: [0.95, 0.14, 0.45],
+        rotation: [0, 0, 0, 1],
+        friction: p.friction,
+        label: 'SR-22 Empennage (Analytic)',
+      },
+    ];
   }
 
   private buildColliderDescriptor(
