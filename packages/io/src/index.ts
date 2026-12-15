@@ -5,3 +5,4 @@ export * from './plyStream';
 export * from './sog';
 export * from './synthetic';
 export * from './collisionHull';
+export * from './fixSky';

@@ -281,8 +281,9 @@ function parsePlyHeader(buffer: ArrayBuffer): PlyHeader {
 export function parsePlySplat(
   buffer: ArrayBuffer,
   name = 'splat_scene.ply',
-  options: { normalize?: boolean; flipY?: boolean } = {},
+  options: { normalize?: boolean; flipY?: boolean; maxScale?: number } = {},
 ): GaussianSplatScene {
+  const maxScale = options.maxScale ?? 2.0;
   const header = parsePlyHeader(buffer);
   const { vertexCount, properties, format, headerEndIndex } = header;
 
@@ -358,9 +359,9 @@ export function parsePlySplat(
 
       // Scale
       if (hasScale) {
-        scales[i3] = Math.min(2.0, Math.max(1e-4, Math.exp(getVal('scale_0'))));
-        scales[i3 + 1] = Math.min(2.0, Math.max(1e-4, Math.exp(getVal('scale_1'))));
-        scales[i3 + 2] = Math.min(2.0, Math.max(1e-4, Math.exp(getVal('scale_2'))));
+        scales[i3] = Math.min(maxScale, Math.max(1e-4, Math.exp(getVal('scale_0'))));
+        scales[i3 + 1] = Math.min(maxScale, Math.max(1e-4, Math.exp(getVal('scale_1'))));
+        scales[i3 + 2] = Math.min(maxScale, Math.max(1e-4, Math.exp(getVal('scale_2'))));
       } else {
         scales[i3] = 0.015;
         scales[i3 + 1] = 0.015;
@@ -464,9 +465,9 @@ export function parsePlySplat(
       opacities[i] = hasOpacity ? 1 / (1 + Math.exp(-readProp('opacity'))) : 0.95;
 
       if (hasScale) {
-        scales[i3] = Math.min(2.0, Math.max(1e-4, Math.exp(readProp('scale_0'))));
-        scales[i3 + 1] = Math.min(2.0, Math.max(1e-4, Math.exp(readProp('scale_1'))));
-        scales[i3 + 2] = Math.min(2.0, Math.max(1e-4, Math.exp(readProp('scale_2'))));
+        scales[i3] = Math.min(maxScale, Math.max(1e-4, Math.exp(readProp('scale_0'))));
+        scales[i3 + 1] = Math.min(maxScale, Math.max(1e-4, Math.exp(readProp('scale_1'))));
+        scales[i3 + 2] = Math.min(maxScale, Math.max(1e-4, Math.exp(readProp('scale_2'))));
       } else {
         scales[i3] = 0.015;
         scales[i3 + 1] = 0.015;
@@ -528,8 +529,9 @@ export function parsePlySplat(
 export function parseDotSplat(
   buffer: ArrayBuffer,
   name = 'splat_scene.splat',
-  options: { normalize?: boolean; flipY?: boolean } = {},
+  options: { normalize?: boolean; flipY?: boolean; maxScale?: number } = {},
 ): GaussianSplatScene {
+  const maxScale = options.maxScale ?? 2.0;
   if (buffer.byteLength % 32 !== 0 || buffer.byteLength === 0) {
     throw new Error(`Invalid .splat file size: ${buffer.byteLength} (must be a multiple of 32).`);
   }
@@ -553,9 +555,9 @@ export function parseDotSplat(
     positions[i3 + 1] = view.getFloat32(offset + 4, true);
     positions[i3 + 2] = view.getFloat32(offset + 8, true);
 
-    scales[i3] = Math.min(2.0, Math.max(1e-4, view.getFloat32(offset + 12, true)));
-    scales[i3 + 1] = Math.min(2.0, Math.max(1e-4, view.getFloat32(offset + 16, true)));
-    scales[i3 + 2] = Math.min(2.0, Math.max(1e-4, view.getFloat32(offset + 20, true)));
+    scales[i3] = Math.min(maxScale, Math.max(1e-4, view.getFloat32(offset + 12, true)));
+    scales[i3 + 1] = Math.min(maxScale, Math.max(1e-4, view.getFloat32(offset + 16, true)));
+    scales[i3 + 2] = Math.min(maxScale, Math.max(1e-4, view.getFloat32(offset + 20, true)));
 
     colors[i3] = bytes[offset + 24] / 255;
     colors[i3 + 1] = bytes[offset + 25] / 255;
@@ -612,7 +614,7 @@ export function parseDotSplat(
 export function parseSplatFile(
   buffer: ArrayBuffer,
   filename: string,
-  options: { normalize?: boolean; flipY?: boolean } = {},
+  options: { normalize?: boolean; flipY?: boolean; maxScale?: number } = {},
 ): GaussianSplatScene {
   const ext = filename.toLowerCase().split('.').pop();
   if (ext === 'ply') {
