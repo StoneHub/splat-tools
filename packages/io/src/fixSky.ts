@@ -40,7 +40,10 @@ const PRIOR_SHELL_MAX_ASPECT_LOG = Math.log(0.05);
 const PRIOR_SHELL_MIN_ISO_LOG = Math.log(0.9);
 const MAX_ZERO_COPY_BLOB_SLICES = 4096;
 const TINY_RUN_COALESCE_THRESHOLD_BYTES = 64 * 1024;
-const COALESCE_BUFFER_MAX_BYTES = 1024 * 1024;
+const COALESCE_BUFFER_DEFAULT_BYTES = 1024 * 1024;
+const COALESCE_BUFFER_MAX_BYTES = 4 * 1024 * 1024;
+const MAX_ACCUMULATED_BLOB_PARTS = 512;
+const SOURCE_DIGEST_CHUNK_BYTES = 4 * 1024 * 1024;
 
 const REQUIRED_PLY_PROPS = [
   'x', 'y', 'z',
@@ -78,6 +81,7 @@ interface FixSkyPropOffsets {
 }
 
 interface FixSkyPruneModel {
+  center: Vec3;
   foregroundRadius: number;
   medianLogScale: number;
   minCellSupport: number;
@@ -118,6 +122,17 @@ export interface FixSkyRunOptions {
   onProgress?: (fraction: number) => void;
   /** Invoked once streaming completes with exact output counts and byte length. */
   onSummary?: (summary: FixSkyResultSummary) => void;
+}
+
+export interface FixSkyBlobOptions extends Omit<FixSkyRunOptions, 'onSummary'> {
+  /** Maximum zero-copy `Blob.slice` segments before tiny runs compact into bounded Blob segments (default 4096). */
+  maxZeroCopySlices?: number;
+  /** Reusable working buffer size in bytes for compacted tiny runs (default 1 MiB, hard-capped at 4 MiB). */
+  coalesceBufferBytes?: number;
+}
+
+export interface FixSkyWritableSink {
+  write(chunk: Uint8Array): Promise<void> | void;
 }
 
 export interface SkyShellPreviewData {
@@ -479,44 +494,127 @@ async function validatePriorFixSkyShellTail(
   return true;
 }
 
-function fnv1aHashBytes(bytes: Uint8Array, seed: number): number {
-  let h = seed >>> 0;
-  for (let i = 0; i < bytes.byteLength; i += 1) {
-    h ^= bytes[i];
-    h = Math.imul(h, 0x01000193) >>> 0;
+class StreamingDigest64 {
+  private h1 = 0x811c9dc5;
+  private h2 = 0x9e3779b9;
+  private totalBytes = 0;
+  private readonly rem = new Uint8Array(4);
+  private remLen = 0;
+
+  private mixWord(w: number): void {
+    let a = this.h1;
+    let b = this.h2;
+
+    a ^= w;
+    a = Math.imul(a, 0x85ebca6b) >>> 0;
+    a = ((a << 13) | (a >>> 19)) >>> 0;
+    a = (Math.imul(a, 5) + 0xe6546b64) >>> 0;
+
+    const w2 = Math.imul(w ^ 0x9e3779b1, 0xc2b2ae35) >>> 0;
+    b ^= w2;
+    b = Math.imul(b, 0x27d4eb2f) >>> 0;
+    b = ((b << 15) | (b >>> 17)) >>> 0;
+    b = (Math.imul(b, 5) + 0x165667b1) >>> 0;
+
+    this.h1 = (a ^ ((b << 7) | (b >>> 25))) >>> 0;
+    this.h2 = (b ^ ((a << 11) | (a >>> 21))) >>> 0;
   }
-  return h;
+
+  update(bytes: Uint8Array): void {
+    const len = bytes.byteLength;
+    if (len === 0) return;
+    this.totalBytes += len;
+    let i = 0;
+
+    if (this.remLen > 0) {
+      while (this.remLen < 4 && i < len) {
+        this.rem[this.remLen++] = bytes[i++];
+      }
+      if (this.remLen === 4) {
+        const w =
+          (this.rem[0] | (this.rem[1] << 8) | (this.rem[2] << 16) | (this.rem[3] << 24)) >>> 0;
+        this.mixWord(w);
+        this.remLen = 0;
+      }
+    }
+
+    while (i + 4 <= len) {
+      const w =
+        (bytes[i] | (bytes[i + 1] << 8) | (bytes[i + 2] << 16) | (bytes[i + 3] << 24)) >>> 0;
+      this.mixWord(w);
+      i += 4;
+    }
+
+    while (i < len) {
+      this.rem[this.remLen++] = bytes[i++];
+    }
+  }
+
+  finalize(): string {
+    if (this.remLen > 0) {
+      let tail = 0;
+      for (let k = 0; k < this.remLen; k += 1) {
+        tail |= this.rem[k] << (k * 8);
+      }
+      this.mixWord((tail >>> 0) ^ Math.imul(this.remLen, 0x01000193));
+    }
+
+    const loLen = this.totalBytes >>> 0;
+    const hiLen = Math.floor(this.totalBytes / 0x1_0000_0000) >>> 0;
+    this.mixWord(loLen ^ 0x85ebca77);
+    this.mixWord(hiLen ^ 0xc2b2ae3d);
+
+    let a = this.h1;
+    let b = this.h2;
+    a ^= a >>> 16;
+    a = Math.imul(a, 0x85ebca6b) >>> 0;
+    a ^= a >>> 13;
+    a = Math.imul(a, 0xc2b2ae35) >>> 0;
+    a ^= a >>> 16;
+
+    b ^= b >>> 16;
+    b = Math.imul(b, 0x27d4eb2f) >>> 0;
+    b ^= b >>> 13;
+    b = Math.imul(b, 0x165667b1) >>> 0;
+    b ^= b >>> 16;
+
+    return `${(a >>> 0).toString(16).padStart(8, '0')}${(b >>> 0).toString(16).padStart(8, '0')}`;
+  }
+}
+
+function formatSourceToken(totalBytes: number, header: PlyHeader, digestHex: string): string {
+  return `${totalBytes}:${header.headerByteLength}:${header.vertexCount}:${header.vertexStride}:${digestHex}`;
+}
+
+async function hashByteRange(
+  source: ByteSource,
+  start: number,
+  end: number,
+  digest: StreamingDigest64
+): Promise<void> {
+  let cursor = start;
+  while (cursor < end) {
+    const next = Math.min(end, cursor + SOURCE_DIGEST_CHUNK_BYTES);
+    const slice = await source.readSlice(cursor, next);
+    if (slice.byteLength === 0) {
+      throw new Error(
+        `Unexpected EOF while hashing PLY source at offset ${cursor} (expected ${end} bytes)`
+      );
+    }
+    digest.update(slice);
+    cursor += slice.byteLength;
+  }
 }
 
 async function computeSourceToken(source: ByteSource, header: PlyHeader): Promise<string> {
-  const headerBytes = new TextEncoder().encode(header.headerText);
-  let h1 = fnv1aHashBytes(headerBytes, 0x811c9dc5);
-  let h2 = fnv1aHashBytes(headerBytes, 0x9e3779b9);
-
-  const bodyStart = header.headerByteLength;
-  const bodyEnd = source.size;
-  const bodyLen = Math.max(0, bodyEnd - bodyStart);
-  if (bodyLen > 0) {
-    const sampleSize = Math.min(256, bodyLen);
-    const midStart = bodyStart + Math.floor(Math.max(0, bodyLen - sampleSize) / 2);
-    const tailStart = Math.max(bodyStart, bodyEnd - sampleSize);
-    const ranges: Array<[number, number]> = [
-      [bodyStart, bodyStart + sampleSize],
-      [midStart, midStart + sampleSize],
-      [tailStart, bodyEnd]
-    ];
-    for (const [s, e] of ranges) {
-      const slice = await source.readSlice(s, e);
-      h1 = fnv1aHashBytes(slice, h1);
-      h2 = fnv1aHashBytes(slice, h2);
-    }
-  }
-  return `${source.size}:${header.headerByteLength}:${header.vertexCount}:${header.vertexStride}:${h1.toString(16)}:${h2.toString(16)}`;
+  const digest = new StreamingDigest64();
+  await hashByteRange(source, 0, source.size, digest);
+  return formatSourceToken(source.size, header, digest.finalize());
 }
 
 /**
  * Verifies that a precomputed `FixSkyAnalysisContext` still matches the exact PLY source
- * (byte length, header/schema, and sampled payload fingerprint) and requested config.
+ * (byte length, header/schema, and full-stream 64-bit payload digest) and requested config.
  * Throws loudly if stale or mismatched so exported PLYs can never be silently corrupted.
  */
 export async function assertFixSkyAnalysisContextMatches(
@@ -694,6 +792,7 @@ function depthContinuous(d1: number, d2: number): boolean {
 }
 
 function buildPruneModel(
+  center: Vec3,
   cellCount: Uint32Array,
   cellLogDistSum: Float64Array,
   vertexCount: number,
@@ -822,6 +921,7 @@ function buildPruneModel(
 
   return {
     model: {
+      center,
       foregroundRadius,
       medianLogScale,
       minCellSupport,
@@ -848,9 +948,9 @@ function shouldPruneVertex(
   const z = view.getFloat32(rowOffset + offsets.z, true);
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
 
-  const vx = x - analysis.center[0];
-  const vy = y - analysis.center[1];
-  const vz = z - analysis.center[2];
+  const vx = x - pruneModel.center[0];
+  const vy = y - pruneModel.center[1];
+  const vz = z - pruneModel.center[2];
   const dist = Math.hypot(vx, vy, vz);
   // Hard Gate 1: strictly beyond foreground radius
   if (dist <= pruneModel.foregroundRadius || dist <= 1e-6) return false;
@@ -945,8 +1045,12 @@ export async function analyzeFixSky(
   Object.freeze(config);
   const header = await readPlyHeader(source);
   const offsets = validateFixSkyPlyHeader(header, source.size);
-  const sourceToken = await computeSourceToken(source, header);
   const chunkVertices = Math.max(1, options.chunkVertices ?? 65_536);
+
+  // Full-stream 64-bit digest over every byte of the source PLY, fed incrementally
+  // from header + Pass 1 chunks (+ priorShell tail if any) so zero extra parent reads occur.
+  const sourceDigest = new StreamingDigest64();
+  await hashByteRange(source, 0, header.headerByteLength, sourceDigest);
 
   // Detect & validate prior baked sky shell from header metadata comment
   const parsedPrior = parsePriorFixSkyShellComment(header);
@@ -974,6 +1078,7 @@ export async function analyzeFixSky(
   }> = [];
 
   for await (const chunk of streamPlyVertexChunks(source, parentStreamHeader, { chunkVertices })) {
+    sourceDigest.update(chunk.bytes);
     const view = new DataView(chunk.bytes.buffer, chunk.bytes.byteOffset, chunk.bytes.byteLength);
     for (let i = 0; i < chunk.vertexCount; i += 1) {
       const globalIdx = chunk.startVertex + i;
@@ -1012,6 +1117,13 @@ export async function analyzeFixSky(
     }
     options.onProgress?.(((chunk.startVertex + chunk.vertexCount) / effectiveParentCount) * 0.35);
   }
+
+  // Hash any stripped prior sky-shell tail so sourceToken covers 100% of source bytes
+  const parentEndByte = header.headerByteLength + effectiveParentCount * header.vertexStride;
+  if (parentEndByte < source.size) {
+    await hashByteRange(source, parentEndByte, source.size, sourceDigest);
+  }
+  const sourceToken = formatSourceToken(source.size, header, sourceDigest.finalize());
 
   // Fallback geometric shell detection for comment-stripped PLYs
   const fallbackShell = priorShell ? null : detectFallbackPriorSkyShell(nonDiskPts, candidateShellPts);
@@ -1188,6 +1300,7 @@ export async function analyzeFixSky(
   const effectiveSceneVertexCount = Math.max(1, effectiveParentCount - fallbackShellCount);
   const { horizonBinColors, meanHorizonRgb, zenithRgb } = styleAtmosphereColors(rawHorizonBins, config);
   const { model: pruneModel, maxProtectedSkylineRad } = buildPruneModel(
+    center,
     cellCount,
     cellLogDistSum,
     effectiveSceneVertexCount,
@@ -1216,8 +1329,14 @@ export async function analyzeFixSky(
   };
 
   // Pass 3 (only when pruning is enabled): exact count of pruned vertices (excluding stripped prior shell)
+  // and recomputation of final sky-shell bounds (C, r=P99, R, sigma) over retained scene vertices so
+  // baking twice with pruneSkyFloaters=true is strictly idempotent.
   if (config.pruneSkyFloaters) {
+    const retainedBoundsStep = Math.max(1, Math.ceil(effectiveSceneVertexCount / BOUNDS_SAMPLE_LIMIT));
+    const retainedPts: Vec3[] = [];
     let prunedCount = 0;
+    let retainedIdx = 0;
+
     for await (const chunk of streamPlyVertexChunks(source, parentStreamHeader, { chunkVertices })) {
       const view = new DataView(chunk.bytes.buffer, chunk.bytes.byteOffset, chunk.bytes.byteLength);
       for (let i = 0; i < chunk.vertexCount; i += 1) {
@@ -1227,11 +1346,59 @@ export async function analyzeFixSky(
         }
         if (shouldPruneVertex(view, row, offsets, analysis, pruneModel, config)) {
           prunedCount += 1;
+          continue;
         }
+        const curRetainedIdx = retainedIdx;
+        retainedIdx += 1;
+        if (curRetainedIdx % retainedBoundsStep !== 0) continue;
+
+        const x = view.getFloat32(row + offsets.x, true);
+        const y = view.getFloat32(row + offsets.y, true);
+        const z = view.getFloat32(row + offsets.z, true);
+        const opLogit = view.getFloat32(row + offsets.opacity, true);
+        const ls0 = view.getFloat32(row + offsets.scale0, true);
+        const ls1 = view.getFloat32(row + offsets.scale1, true);
+        const ls2 = view.getFloat32(row + offsets.scale2, true);
+        if (
+          !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) ||
+          !Number.isFinite(opLogit) ||
+          !Number.isFinite(ls0) || !Number.isFinite(ls1) || !Number.isFinite(ls2)
+        ) {
+          continue;
+        }
+        if (sigmoid(opLogit) < 0.05) continue;
+        retainedPts.push([x, y, z]);
       }
       options.onProgress?.(0.75 + ((chunk.startVertex + chunk.vertexCount) / effectiveParentCount) * 0.25);
     }
     analysis.prunedCandidateCount = prunedCount;
+
+    if (prunedCount > 0 && retainedPts.length > 0) {
+      const rXs = retainedPts.map(p => p[0]);
+      const rYs = retainedPts.map(p => p[1]);
+      const rZs = retainedPts.map(p => p[2]);
+      const retainedCenter: Vec3 = [medianOf(rXs), medianOf(rYs), medianOf(rZs)];
+      const rDists = retainedPts.map(p =>
+        Math.hypot(p[0] - retainedCenter[0], p[1] - retainedCenter[1], p[2] - retainedCenter[2])
+      );
+      rDists.sort((a, b) => a - b);
+      const retainedP99 = Math.max(1e-3, quantileSorted(rDists, 0.99));
+      const retainedP75 = Math.max(1e-3, quantileSorted(rDists, 0.75));
+      const retainedRawRadius = Math.max(config.radiusMultiplier * retainedP99, config.minRadius ?? 0);
+      const retainedShellRadius = Math.min(
+        FIX_SKY_MAX_RADIUS,
+        Math.max(retainedP99 * 1.5, retainedRawRadius)
+      );
+      const retainedShellSigma =
+        1.4 * retainedShellRadius * Math.sqrt((2 * Math.PI * (1 - skirtSin)) / config.shellSplatCount);
+
+      analysis.sampledVertexCount = retainedPts.length;
+      analysis.center = retainedCenter;
+      analysis.sceneRadiusP99 = retainedP99;
+      analysis.foregroundCoreRadiusP75 = retainedP75;
+      analysis.shellRadius = retainedShellRadius;
+      analysis.shellSigma = retainedShellSigma;
+    }
   } else {
     options.onProgress?.(1);
   }
@@ -1570,15 +1737,41 @@ export async function* streamFixSkyPlyChunks(
 }
 
 /**
+ * Streams a Fix Sky output PLY directly into a writable sink (such as a browser
+ * `FileSystemWritableFileStream` or bounded chunk flusher) with strictly bounded RAM.
+ */
+export async function writeFixSkyPlyToSink(
+  source: ByteSource,
+  sink: FixSkyWritableSink,
+  partialConfig?: Partial<FixSkyConfigV1>,
+  options: Omit<FixSkyRunOptions, 'onSummary'> = {}
+): Promise<FixSkyResultSummary> {
+  let summary: FixSkyResultSummary | null = null;
+  for await (const chunk of streamFixSkyPlyChunks(source, partialConfig, {
+    ...options,
+    onSummary: s => {
+      summary = s;
+    }
+  })) {
+    await sink.write(chunk);
+  }
+  if (!summary) {
+    throw new Error('Fix Sky stream ended without producing a result summary');
+  }
+  return summary;
+}
+
+/**
  * Produces a ready-to-download or Tray-ready `Blob` for a browser `File`/`Blob`.
  * Uses zero-copy `sourceBlob.slice(...)` runs for surviving parent vertices — both when
- * pruning is disabled AND when pruning/stripping removes scattered vertices — avoiding
- * full-body `Uint8Array` materialization in browser RAM.
+ * pruning is disabled AND when pruning/stripping removes scattered vertices — and compacts
+ * pathological alternating-vertex overflows through a single reusable bounded working buffer
+ * (`<= 4 MiB`) flushed into immutable `Blob` segments so live JS heap stays strictly bounded.
  */
 export async function bakeFixSkyBlob(
   sourceBlob: Blob,
   partialConfig?: Partial<FixSkyConfigV1>,
-  options: Omit<FixSkyRunOptions, 'onSummary'> = {}
+  options: FixSkyBlobOptions = {}
 ): Promise<{ blob: Blob; summary: FixSkyResultSummary }> {
   const source = byteSourceFromBlob(sourceBlob);
   const chunkVertices = Math.max(1, options.chunkVertices ?? 65_536);
@@ -1611,11 +1804,21 @@ export async function bakeFixSkyBlob(
     shellCount: config.shellSplatCount
   });
 
-  const parts: BlobPart[] = [headerBytes as BlobPart];
+  // Store ONLY immutable Blob segments (never raw Uint8Arrays) so live JS typed-array heap
+  // remains strictly bounded regardless of file size or fragmentation.
+  const parts: Blob[] = [new Blob([headerBytes as BlobPart])];
   let outputByteLength = headerBytes.byteLength;
   let actualRetained = 0;
   let actualPruned = 0;
   let blobSliceCount = 0;
+
+  const compactPartsIfNeeded = () => {
+    if (parts.length >= MAX_ACCUMULATED_BLOB_PARTS) {
+      const merged = new Blob(parts, { type: 'application/octet-stream' });
+      parts.length = 0;
+      parts.push(merged);
+    }
+  };
 
   if (!doPrune && !hasFallbackShell) {
     if (effectiveParentCount > 0) {
@@ -1631,49 +1834,81 @@ export async function bakeFixSkyBlob(
   } else {
     // Walk keep/drop mask in bounded chunks and coalesce contiguous surviving index runs
     // [runStart, runEnd) across chunk boundaries into zero-copy Blob slices.
+    // Once the zero-copy slice cap is hit, compact tiny runs into a single reusable <= 4 MiB
+    // working buffer and flush immutable Blob segments so JS heap stays strictly bounded.
+    const maxZeroCopySlices = Math.max(
+      0,
+      Math.floor(options.maxZeroCopySlices ?? MAX_ZERO_COPY_BLOB_SLICES)
+    );
+    const workBufCapacity = Math.max(
+      stride,
+      Math.min(
+        COALESCE_BUFFER_MAX_BYTES,
+        Math.floor(options.coalesceBufferBytes ?? COALESCE_BUFFER_DEFAULT_BYTES)
+      )
+    );
     let runStart = -1;
     let runEnd = -1;
-    const pendingTiny: Uint8Array[] = [];
-    let pendingTinyBytes = 0;
+    let workBuf: Uint8Array | null = null;
+    let workOffset = 0;
 
-    const flushPendingTiny = () => {
-      if (pendingTiny.length === 0) return;
-      if (pendingTiny.length === 1) {
-        parts.push(pendingTiny[0] as BlobPart);
-      } else {
-        const merged = new Uint8Array(pendingTinyBytes);
-        let offset = 0;
-        for (const buf of pendingTiny) {
-          merged.set(buf, offset);
-          offset += buf.byteLength;
-        }
-        parts.push(merged as BlobPart);
-      }
-      outputByteLength += pendingTinyBytes;
-      pendingTiny.length = 0;
-      pendingTinyBytes = 0;
+    const flushWorkBuf = () => {
+      if (!workBuf || workOffset === 0) return;
+      parts.push(new Blob([workBuf.subarray(0, workOffset) as BlobPart]));
+      outputByteLength += workOffset;
+      workOffset = 0;
+      compactPartsIfNeeded();
     };
 
-    const emitSurvivingRun = async (startVertex: number, endVertex: number): Promise<void> => {
+    const appendToWorkBuf = (bytes: Uint8Array) => {
+      if (!workBuf) {
+        workBuf = new Uint8Array(workBufCapacity);
+      }
+      let srcOff = 0;
+      while (srcOff < bytes.byteLength) {
+        const space = workBuf.byteLength - workOffset;
+        if (space === 0) {
+          flushWorkBuf();
+          continue;
+        }
+        const take = Math.min(space, bytes.byteLength - srcOff);
+        workBuf.set(bytes.subarray(srcOff, srcOff + take), workOffset);
+        workOffset += take;
+        srcOff += take;
+        if (workOffset >= workBuf.byteLength) {
+          flushWorkBuf();
+        }
+      }
+    };
+
+    const emitSurvivingRun = async (
+      startVertex: number,
+      endVertex: number,
+      activeChunk?: { startVertex: number; vertexCount: number; bytes: Uint8Array }
+    ): Promise<void> => {
       if (endVertex <= startVertex) return;
       const byteStart = header.headerByteLength + startVertex * stride;
       const byteEnd = header.headerByteLength + endVertex * stride;
       const runBytes = byteEnd - byteStart;
 
-      if (blobSliceCount < MAX_ZERO_COPY_BLOB_SLICES || runBytes >= TINY_RUN_COALESCE_THRESHOLD_BYTES) {
-        flushPendingTiny();
+      if (blobSliceCount < maxZeroCopySlices || runBytes >= TINY_RUN_COALESCE_THRESHOLD_BYTES) {
+        flushWorkBuf();
         const slice = sourceBlob.slice(byteStart, byteEnd);
         parts.push(slice);
         outputByteLength += slice.size;
         blobSliceCount += 1;
+        compactPartsIfNeeded();
+      } else if (
+        activeChunk &&
+        startVertex >= activeChunk.startVertex &&
+        endVertex <= activeChunk.startVertex + activeChunk.vertexCount
+      ) {
+        const relStart = (startVertex - activeChunk.startVertex) * stride;
+        const relEnd = (endVertex - activeChunk.startVertex) * stride;
+        appendToWorkBuf(activeChunk.bytes.subarray(relStart, relEnd));
       } else {
-        // Cap total Blob part count for pathological alternating-vertex inputs using a bounded buffer
         const copy = await source.readSlice(byteStart, byteEnd);
-        pendingTiny.push(copy);
-        pendingTinyBytes += copy.byteLength;
-        if (pendingTinyBytes >= COALESCE_BUFFER_MAX_BYTES) {
-          flushPendingTiny();
-        }
+        appendToWorkBuf(copy);
       }
     };
 
@@ -1693,7 +1928,7 @@ export async function bakeFixSkyBlob(
         if (dropFallback || dropFloater) {
           if (dropFloater) actualPruned += 1;
           if (runStart !== -1) {
-            await emitSurvivingRun(runStart, runEnd);
+            await emitSurvivingRun(runStart, runEnd, chunk);
             runStart = -1;
             runEnd = -1;
           }
@@ -1705,7 +1940,7 @@ export async function bakeFixSkyBlob(
           } else if (runEnd === globalIdx) {
             runEnd = globalIdx + 1;
           } else {
-            await emitSurvivingRun(runStart, runEnd);
+            await emitSurvivingRun(runStart, runEnd, chunk);
             runStart = globalIdx;
             runEnd = globalIdx + 1;
           }
@@ -1719,7 +1954,8 @@ export async function bakeFixSkyBlob(
     if (runStart !== -1) {
       await emitSurvivingRun(runStart, runEnd);
     }
-    flushPendingTiny();
+    flushWorkBuf();
+    workBuf = null;
 
     if (actualRetained !== expectedRetained) {
       throw new Error(
@@ -1741,8 +1977,9 @@ export async function bakeFixSkyBlob(
   while (shellCursor < config.shellSplatCount) {
     const batch = Math.min(chunkVertices, config.shellSplatCount - shellCursor);
     const shellChunk = buildFixSkyShellChunk(header, offsets, analysis, config, shellCursor, batch);
-    parts.push(shellChunk as BlobPart);
+    parts.push(new Blob([shellChunk as BlobPart]));
     outputByteLength += shellChunk.byteLength;
+    compactPartsIfNeeded();
     shellCursor += batch;
     options.onProgress?.(shellProgressBase + (shellCursor / config.shellSplatCount) * shellProgressSpan);
   }

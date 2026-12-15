@@ -35,7 +35,40 @@ export interface SkyToolHostContext {
 type ViewMode = 'after' | 'before';
 type SkyCameraPreset = 'horizon' | 'sky' | 'overview';
 
+export interface SkyCameraOrbit {
+  yaw: number;
+  pitch: number;
+  distance: number;
+}
+
 const SKY_CAMERA_PRESETS: readonly SkyCameraPreset[] = ['horizon', 'sky', 'overview'] as const;
+const MIN_ORBIT_DISTANCE = 0.01;
+const MAX_ORBIT_PITCH = Math.PI / 2 - 1e-4;
+
+export function computeCameraOrbitFromPose(position: Vec3, target: Vec3): SkyCameraOrbit {
+  const dx = position[0] - target[0];
+  const dy = position[1] - target[1];
+  const dz = position[2] - target[2];
+  const distance = Math.max(MIN_ORBIT_DISTANCE, Math.hypot(dx, dy, dz));
+  const yaw = Math.atan2(dx, dz);
+  const rawPitch = Math.asin(Math.max(-1, Math.min(1, dy / distance)));
+  return {
+    yaw,
+    pitch: Math.max(-MAX_ORBIT_PITCH, Math.min(MAX_ORBIT_PITCH, rawPitch)),
+    distance
+  };
+}
+
+export function computeCameraPositionFromOrbit(orbitState: SkyCameraOrbit, target: Vec3): Vec3 {
+  const distance = Math.max(MIN_ORBIT_DISTANCE, orbitState.distance);
+  const pitch = Math.max(-MAX_ORBIT_PITCH, Math.min(MAX_ORBIT_PITCH, orbitState.pitch));
+  const cosPitch = Math.cos(pitch);
+  return [
+    target[0] + distance * cosPitch * Math.sin(orbitState.yaw),
+    target[1] + distance * Math.sin(pitch),
+    target[2] + distance * cosPitch * Math.cos(orbitState.yaw)
+  ];
+}
 
 interface ValidatedAnalysisSnapshot {
   readonly file: File;
@@ -175,7 +208,11 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
   let currentCtxSnapshot: ValidatedAnalysisSnapshot | null = null;
   let lastSummary: FixSkyResultSummary | null = null;
   let viewMode: ViewMode = 'after';
-  let currentCameraPreset: SkyCameraPreset = 'horizon';
+  let currentCameraPreset: SkyCameraPreset | null = 'horizon';
+  let currentCameraOrbit: SkyCameraOrbit = { yaw: 0, pitch: 0.2, distance: 15 };
+  let lastCommittedTarget: Vec3 = [0, 0, 0];
+  let orbitDirty = false;
+  let applyingOrbitCommand = false;
   let hasFramedSource = false;
 
   function invalidateAnalysisContext(): void {
@@ -184,10 +221,44 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
     currentCtxSnapshot = null;
   }
 
+  function readCameraOrbit(): SkyCameraOrbit {
+    return computeCameraOrbitFromPose(
+      [camera.position.x, camera.position.y, camera.position.z],
+      [orbit.target.x, orbit.target.y, orbit.target.z]
+    );
+  }
+
   const draw = () => {
     if (!disposed) renderer.render(scene, camera);
   };
-  orbit.addEventListener('change', draw);
+  const onOrbitStart = () => {
+    if (!applyingOrbitCommand) orbitDirty = false;
+  };
+  const onOrbitChange = () => {
+    if (!applyingOrbitCommand) orbitDirty = true;
+    draw();
+  };
+  const onOrbitEnd = () => {
+    if (disposed || applyingOrbitCommand || !orbitDirty) return;
+    orbitDirty = false;
+    const nextOrbit = readCameraOrbit();
+    const targetChanged =
+      Math.abs(orbit.target.x - lastCommittedTarget[0]) > 1e-6 ||
+      Math.abs(orbit.target.y - lastCommittedTarget[1]) > 1e-6 ||
+      Math.abs(orbit.target.z - lastCommittedTarget[2]) > 1e-6;
+    const args: Record<string, unknown> = {
+      yaw: nextOrbit.yaw,
+      pitch: nextOrbit.pitch,
+      distance: nextOrbit.distance
+    };
+    if (targetChanged) {
+      args.target = [orbit.target.x, orbit.target.y, orbit.target.z];
+    }
+    invoke('setCameraOrbit', args);
+  };
+  orbit.addEventListener('start', onOrbitStart);
+  orbit.addEventListener('change', onOrbitChange);
+  orbit.addEventListener('end', onOrbitEnd);
 
   const fitStudioHeight = () => {
     studio.style.height =
@@ -353,31 +424,86 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
 
   function applyCameraPreset(preset: SkyCameraPreset): {
     preset: SkyCameraPreset;
+    orbit: SkyCameraOrbit;
     position: Vec3;
     target: Vec3;
   } {
-    currentCameraPreset = preset;
-    const r = Math.max(0.5, currentCtx?.analysis.sceneRadiusP99 ?? 10);
-    if (preset === 'sky') {
-      orbit.target.set(0, r * 0.85, 0);
-      camera.position.set(0, r * 0.12, r * 0.65);
-    } else if (preset === 'overview') {
-      orbit.target.set(0, 0, 0);
-      camera.position.set(r * 1.4, r * 1.15, r * 1.4);
-    } else {
-      orbit.target.set(0, r * 0.08, 0);
-      camera.position.set(r * 0.9, r * 0.25, r * 1.15);
+    applyingOrbitCommand = true;
+    try {
+      currentCameraPreset = preset;
+      const r = Math.max(0.5, currentCtx?.analysis.sceneRadiusP99 ?? 10);
+      if (preset === 'sky') {
+        orbit.target.set(0, r * 0.85, 0);
+        camera.position.set(0, r * 0.12, r * 0.65);
+      } else if (preset === 'overview') {
+        orbit.target.set(0, 0, 0);
+        camera.position.set(r * 1.4, r * 1.15, r * 1.4);
+      } else {
+        orbit.target.set(0, r * 0.08, 0);
+        camera.position.set(r * 0.9, r * 0.25, r * 1.15);
+      }
+      orbit.update();
+      currentCameraOrbit = readCameraOrbit();
+      lastCommittedTarget = [orbit.target.x, orbit.target.y, orbit.target.z];
+      root.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.cam === preset));
+      });
+      draw();
+      return {
+        preset,
+        orbit: { ...currentCameraOrbit },
+        position: [camera.position.x, camera.position.y, camera.position.z],
+        target: [orbit.target.x, orbit.target.y, orbit.target.z]
+      };
+    } finally {
+      applyingOrbitCommand = false;
+      orbitDirty = false;
     }
-    orbit.update();
-    root.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach(btn => {
-      btn.setAttribute('aria-pressed', String(btn.dataset.cam === preset));
-    });
-    draw();
-    return {
-      preset,
-      position: [camera.position.x, camera.position.y, camera.position.z],
-      target: [orbit.target.x, orbit.target.y, orbit.target.z]
+  }
+
+  function applyCameraOrbit(
+    next: SkyCameraOrbit,
+    target?: Vec3
+  ): {
+    yaw: number;
+    pitch: number;
+    distance: number;
+    position: Vec3;
+    target: Vec3;
+  } {
+    if (!Number.isFinite(next.yaw) || !Number.isFinite(next.pitch) || !Number.isFinite(next.distance)) {
+      throw new Error('setCameraOrbit requires finite yaw, pitch, and distance');
+    }
+    const clamped: SkyCameraOrbit = {
+      yaw: next.yaw,
+      pitch: Math.max(-MAX_ORBIT_PITCH, Math.min(MAX_ORBIT_PITCH, next.pitch)),
+      distance: Math.max(MIN_ORBIT_DISTANCE, next.distance)
     };
+    applyingOrbitCommand = true;
+    try {
+      if (target) {
+        orbit.target.set(target[0], target[1], target[2]);
+      }
+      const targetVec: Vec3 = [orbit.target.x, orbit.target.y, orbit.target.z];
+      const pos = computeCameraPositionFromOrbit(clamped, targetVec);
+      camera.position.set(pos[0], pos[1], pos[2]);
+      orbit.update();
+      currentCameraPreset = null;
+      currentCameraOrbit = readCameraOrbit();
+      lastCommittedTarget = [orbit.target.x, orbit.target.y, orbit.target.z];
+      root.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach(btn => {
+        btn.setAttribute('aria-pressed', 'false');
+      });
+      draw();
+      return {
+        ...currentCameraOrbit,
+        position: [camera.position.x, camera.position.y, camera.position.z],
+        target: [orbit.target.x, orbit.target.y, orbit.target.z]
+      };
+    } finally {
+      applyingOrbitCommand = false;
+      orbitDirty = false;
+    }
   }
 
   function applyWorldOrientation(ctx: FixSkyAnalysisContext, reframeCamera: boolean): void {
@@ -618,6 +744,16 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
       properties: { preset: { type: 'string', enum: SKY_CAMERA_PRESETS } },
       required: ['preset']
     },
+    setCameraOrbit: {
+      type: 'object',
+      properties: {
+        yaw: { type: 'number' },
+        pitch: { type: 'number', minimum: -Math.PI / 2, maximum: Math.PI / 2 },
+        distance: { type: 'number', minimum: MIN_ORBIT_DISTANCE },
+        target: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }
+      },
+      required: ['yaw', 'pitch', 'distance']
+    },
     resetCamera: { type: 'object', properties: {} },
     analyze: { type: 'object', properties: {} },
     bakeToTray: { type: 'object', properties: {} },
@@ -645,6 +781,8 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
           sourceName: currentFile?.name ?? null,
           viewMode,
           cameraPreset: currentCameraPreset,
+          cameraOrbit: currentCameraOrbit,
+          cameraTarget: [orbit.target.x, orbit.target.y, orbit.target.z] as Vec3,
           config: currentConfig,
           analysis: currentCtx?.analysis ?? null,
           lastSummary
@@ -733,6 +871,26 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
           ? (raw as SkyCameraPreset)
           : 'horizon';
         return applyCameraPreset(preset);
+      }
+    },
+    {
+      name: 'setCameraOrbit',
+      title: 'Set Camera Orbit',
+      description: 'Set preview camera spherical orbit ({ yaw, pitch, distance }) around the orbit target.',
+      agent: true,
+      inputSchema: schemas.setCameraOrbit,
+      run: args => {
+        const yaw = typeof args?.yaw === 'number' ? args.yaw : Number.NaN;
+        const pitch = typeof args?.pitch === 'number' ? args.pitch : Number.NaN;
+        const distance = typeof args?.distance === 'number' ? args.distance : Number.NaN;
+        const rawTarget = args?.target;
+        const target: Vec3 | undefined =
+          Array.isArray(rawTarget) &&
+          rawTarget.length === 3 &&
+          rawTarget.every(v => typeof v === 'number' && Number.isFinite(v))
+            ? [rawTarget[0], rawTarget[1], rawTarget[2]]
+            : undefined;
+        return applyCameraOrbit({ yaw, pitch, distance }, target);
       }
     },
     {
@@ -870,6 +1028,9 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
     viewEl.removeEventListener('dragover', onDragOver);
     viewEl.removeEventListener('dragleave', onDragLeave);
     viewEl.removeEventListener('drop', onDrop);
+    orbit.removeEventListener('start', onOrbitStart);
+    orbit.removeEventListener('change', onOrbitChange);
+    orbit.removeEventListener('end', onOrbitEnd);
     orbit.dispose();
     [retainedGroup, prunedGroup, shellGroup, horizonGroup].forEach(disposeGroup);
     renderer.dispose();
