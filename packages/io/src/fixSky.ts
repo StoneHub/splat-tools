@@ -45,6 +45,12 @@ const COALESCE_BUFFER_MAX_BYTES = 4 * 1024 * 1024;
 const MAX_ACCUMULATED_BLOB_PARTS = 512;
 const SOURCE_DIGEST_CHUNK_BYTES = 4 * 1024 * 1024;
 
+function boundedChunkVertices(vertexStride: number, requested?: number): number {
+  const safeStride = Math.max(1, vertexStride);
+  const maxByBytes = Math.max(1, Math.floor(COALESCE_BUFFER_MAX_BYTES / safeStride));
+  return Math.max(1, Math.min(requested ?? 65_536, maxByBytes));
+}
+
 const REQUIRED_PLY_PROPS = [
   'x', 'y', 'z',
   'f_dc_0', 'f_dc_1', 'f_dc_2',
@@ -1045,7 +1051,7 @@ export async function analyzeFixSky(
   Object.freeze(config);
   const header = await readPlyHeader(source);
   const offsets = validateFixSkyPlyHeader(header, source.size);
-  const chunkVertices = Math.max(1, options.chunkVertices ?? 65_536);
+  const chunkVertices = boundedChunkVertices(header.vertexStride, options.chunkVertices);
 
   // Full-stream 64-bit digest over every byte of the source PLY, fed incrementally
   // from header + Pass 1 chunks (+ priorShell tail if any) so zero extra parent reads occur.
@@ -1332,44 +1338,53 @@ export async function analyzeFixSky(
   // and recomputation of final sky-shell bounds (C, r=P99, R, sigma) over retained scene vertices so
   // baking twice with pruneSkyFloaters=true is strictly idempotent.
   if (config.pruneSkyFloaters) {
-    const retainedBoundsStep = Math.max(1, Math.ceil(effectiveSceneVertexCount / BOUNDS_SAMPLE_LIMIT));
-    const retainedPts: Vec3[] = [];
-    let prunedCount = 0;
-    let retainedIdx = 0;
+    const initialRetainedStep = Math.max(1, Math.ceil(effectiveSceneVertexCount / BOUNDS_SAMPLE_LIMIT));
+    const sampleRetainedPoints = async (step: number): Promise<{ pts: Vec3[]; prunedCount: number }> => {
+      const pts: Vec3[] = [];
+      let pruned = 0;
+      let retainedIdx = 0;
+      for await (const chunk of streamPlyVertexChunks(source, parentStreamHeader, { chunkVertices })) {
+        const view = new DataView(chunk.bytes.buffer, chunk.bytes.byteOffset, chunk.bytes.byteLength);
+        for (let i = 0; i < chunk.vertexCount; i += 1) {
+          const row = i * header.vertexStride;
+          if (fallbackShell && isFallbackPriorSkyShellVertex(view, row, offsets, fallbackShell)) {
+            continue;
+          }
+          if (shouldPruneVertex(view, row, offsets, analysis, pruneModel, config)) {
+            pruned += 1;
+            continue;
+          }
+          const curRetainedIdx = retainedIdx;
+          retainedIdx += 1;
+          if (curRetainedIdx % step !== 0) continue;
 
-    for await (const chunk of streamPlyVertexChunks(source, parentStreamHeader, { chunkVertices })) {
-      const view = new DataView(chunk.bytes.buffer, chunk.bytes.byteOffset, chunk.bytes.byteLength);
-      for (let i = 0; i < chunk.vertexCount; i += 1) {
-        const row = i * header.vertexStride;
-        if (fallbackShell && isFallbackPriorSkyShellVertex(view, row, offsets, fallbackShell)) {
-          continue;
+          const x = view.getFloat32(row + offsets.x, true);
+          const y = view.getFloat32(row + offsets.y, true);
+          const z = view.getFloat32(row + offsets.z, true);
+          const opLogit = view.getFloat32(row + offsets.opacity, true);
+          const ls0 = view.getFloat32(row + offsets.scale0, true);
+          const ls1 = view.getFloat32(row + offsets.scale1, true);
+          const ls2 = view.getFloat32(row + offsets.scale2, true);
+          if (
+            !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) ||
+            !Number.isFinite(opLogit) ||
+            !Number.isFinite(ls0) || !Number.isFinite(ls1) || !Number.isFinite(ls2)
+          ) {
+            continue;
+          }
+          if (sigmoid(opLogit) < 0.05) continue;
+          pts.push([x, y, z]);
         }
-        if (shouldPruneVertex(view, row, offsets, analysis, pruneModel, config)) {
-          prunedCount += 1;
-          continue;
-        }
-        const curRetainedIdx = retainedIdx;
-        retainedIdx += 1;
-        if (curRetainedIdx % retainedBoundsStep !== 0) continue;
-
-        const x = view.getFloat32(row + offsets.x, true);
-        const y = view.getFloat32(row + offsets.y, true);
-        const z = view.getFloat32(row + offsets.z, true);
-        const opLogit = view.getFloat32(row + offsets.opacity, true);
-        const ls0 = view.getFloat32(row + offsets.scale0, true);
-        const ls1 = view.getFloat32(row + offsets.scale1, true);
-        const ls2 = view.getFloat32(row + offsets.scale2, true);
-        if (
-          !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) ||
-          !Number.isFinite(opLogit) ||
-          !Number.isFinite(ls0) || !Number.isFinite(ls1) || !Number.isFinite(ls2)
-        ) {
-          continue;
-        }
-        if (sigmoid(opLogit) < 0.05) continue;
-        retainedPts.push([x, y, z]);
+        options.onProgress?.(0.75 + ((chunk.startVertex + chunk.vertexCount) / effectiveParentCount) * 0.25);
       }
-      options.onProgress?.(0.75 + ((chunk.startVertex + chunk.vertexCount) / effectiveParentCount) * 0.25);
+      return { pts, prunedCount: pruned };
+    };
+
+    let { pts: retainedPts, prunedCount } = await sampleRetainedPoints(initialRetainedStep);
+    const exactRetainedCount = Math.max(0, effectiveSceneVertexCount - prunedCount);
+    const exactRetainedStep = Math.max(1, Math.ceil(exactRetainedCount / BOUNDS_SAMPLE_LIMIT));
+    if (prunedCount > 0 && exactRetainedStep !== initialRetainedStep) {
+      ({ pts: retainedPts, prunedCount } = await sampleRetainedPoints(exactRetainedStep));
     }
     analysis.prunedCandidateCount = prunedCount;
 
@@ -1627,19 +1642,19 @@ export async function* streamFixSkyPlyChunks(
   partialConfig?: Partial<FixSkyConfigV1>,
   options: FixSkyRunOptions = {}
 ): AsyncGenerator<Uint8Array> {
-  const chunkVertices = Math.max(1, options.chunkVertices ?? 65_536);
   let ctx: FixSkyAnalysisContext;
   if (options.analysisContext) {
     await assertFixSkyAnalysisContextMatches(source, options.analysisContext, partialConfig);
     ctx = options.analysisContext;
   } else {
     ctx = await analyzeFixSky(source, partialConfig, {
-      chunkVertices,
+      chunkVertices: options.chunkVertices,
       onProgress: f => options.onProgress?.(f * 0.45)
     });
   }
 
   const { header, config, analysis, offsets, pruneModel, priorShell, fallbackShell } = ctx;
+  const chunkVertices = boundedChunkVertices(header.vertexStride, options.chunkVertices);
   const effectiveParentCount = priorShell ? priorShell.shellStart : header.vertexCount;
   const parentStreamHeader: PlyHeader =
     effectiveParentCount === header.vertexCount
@@ -1774,20 +1789,20 @@ export async function bakeFixSkyBlob(
   options: FixSkyBlobOptions = {}
 ): Promise<{ blob: Blob; summary: FixSkyResultSummary }> {
   const source = byteSourceFromBlob(sourceBlob);
-  const chunkVertices = Math.max(1, options.chunkVertices ?? 65_536);
   let ctx: FixSkyAnalysisContext;
   if (options.analysisContext) {
     await assertFixSkyAnalysisContextMatches(source, options.analysisContext, partialConfig);
     ctx = options.analysisContext;
   } else {
     ctx = await analyzeFixSky(source, partialConfig, {
-      chunkVertices,
+      chunkVertices: options.chunkVertices,
       onProgress: f => options.onProgress?.(f * 0.5)
     });
   }
 
   const { header, config, analysis, offsets, pruneModel, priorShell, fallbackShell } = ctx;
   const stride = header.vertexStride;
+  const chunkVertices = boundedChunkVertices(stride, options.chunkVertices);
   const effectiveParentCount = priorShell ? priorShell.shellStart : header.vertexCount;
   const parentStreamHeader: PlyHeader =
     effectiveParentCount === header.vertexCount

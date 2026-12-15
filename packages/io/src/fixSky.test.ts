@@ -828,4 +828,77 @@ describe('@splat-tools/io — Fix Sky schemas, byte-exact retention, pruning saf
     expect(sinkSummary.outputByteLength).toBe(summary.outputByteLength);
     expect(bytesEqual(collectChunks(sinkChunks), bakedBytes)).toBe(true);
   });
+
+  it('pruned double-bake stays strictly idempotent across the 65,536 sampling stride boundary and caps SH3 read/write chunks <= 4 MiB', async () => {
+    // 65,538 vertices (2 pruned -> 65,536 retained) crosses the ceil(N / 65536) stride boundary 2 -> 1.
+    const fgVerts = goldenFixture.vertices.slice(0, 168);
+    const floaters = goldenFixture.vertices.slice(168, 170);
+    const largeVerts: SyntheticSplatPoint[] = [];
+    for (let i = 0; i < 65_536; i += 1) {
+      const base = fgVerts[i % fgVerts.length];
+      largeVerts.push({
+        position: [
+          base.position[0] + ((i % 13) - 6) * 0.01,
+          base.position[1],
+          base.position[2] + (((i >> 4) % 13) - 6) * 0.01
+        ],
+        rgb: base.rgb as [number, number, number],
+        opacity: base.opacity,
+        scale: base.logScale as Vec3,
+        rot: base.rotWxyz as [number, number, number, number]
+      });
+    }
+    for (const f of floaters) {
+      largeVerts.push({
+        position: f.position as Vec3,
+        rgb: f.rgb as [number, number, number],
+        opacity: f.opacity,
+        scale: f.logScale as Vec3,
+        rot: f.rotWxyz as [number, number, number, number]
+      });
+    }
+    expect(largeVerts.length).toBe(65_538);
+
+    const plyBytes = buildBinaryPly(largeVerts, 3);
+    const cfg: Partial<FixSkyConfigV1> = {
+      pruneSkyFloaters: true,
+      shellSplatCount: 64
+    };
+
+    let maxReadBytes = 0;
+    const baseSrc = byteSourceFromUint8Array(plyBytes);
+    const meteredSrc = {
+      size: baseSrc.size,
+      async readSlice(start: number, end: number) {
+        const len = end - start;
+        if (len > maxReadBytes) maxReadBytes = len;
+        return baseSrc.readSlice(start, end);
+      }
+    };
+    let maxWriteBytes = 0;
+    const outChunks: Uint8Array[] = [];
+    const first = await writeFixSkyPlyToSink(
+      meteredSrc,
+      {
+        write(chunk) {
+          if (chunk.byteLength > maxWriteBytes) maxWriteBytes = chunk.byteLength;
+          outChunks.push(new Uint8Array(chunk));
+        }
+      },
+      cfg
+    );
+
+    const FOUR_MIB = 4 * 1024 * 1024;
+    expect(maxReadBytes).toBeLessThanOrEqual(FOUR_MIB);
+    expect(maxWriteBytes).toBeLessThanOrEqual(FOUR_MIB);
+    expect(first.prunedVertexCount).toBe(2);
+    expect(first.retainedParentVertexCount).toBe(65_536);
+
+    const baked1 = collectChunks(outChunks);
+    const second = await bakeFixSkyBlob(new Blob([baked1 as BlobPart]), cfg);
+    expect(second.summary.prunedVertexCount).toBe(0);
+    expect(second.summary.retainedParentVertexCount).toBe(first.retainedParentVertexCount);
+    expect(second.summary.outputVertexCount).toBe(first.outputVertexCount);
+    expect(second.summary.analysis.shellRadius).toBeCloseTo(first.analysis.shellRadius, 6);
+  });
 });
