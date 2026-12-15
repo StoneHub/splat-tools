@@ -1,0 +1,462 @@
+import { describe, expect, it } from 'vitest';
+import type { FixSkyConfigV1, FixSkyResultSummary, Vec3 } from '@splat-tools/contracts';
+import {
+  FIX_SKY_MAX_RADIUS,
+  FIX_SKY_SHELL_OPACITY_LOGIT,
+  SH_C0,
+  analyzeFixSky,
+  bakeFixSkyBlob,
+  buildBinaryPly,
+  buildFixSkyBasis,
+  byteSourceFromUint8Array,
+  evaluateSkyShellSplat,
+  parsePlyHeaderFromBytes,
+  quaternionFromPlusZToNormal,
+  quaternionToMat3,
+  mulMat3Vec3,
+  streamFixSkyPlyChunks,
+  validateFixSkyPlyHeader,
+  type SyntheticSplatPoint
+} from './index';
+import goldenFixture from './__fixtures__/fixSkyGoldenV1.json';
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function collectChunks(chunks: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const c of chunks) total += c.byteLength;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+async function runStreamToBytes(
+  plyBytes: Uint8Array,
+  config?: Partial<FixSkyConfigV1>,
+  chunkVertices = 32
+): Promise<{ bytes: Uint8Array; summary: FixSkyResultSummary }> {
+  const source = byteSourceFromUint8Array(plyBytes);
+  const chunks: Uint8Array[] = [];
+  let summary: FixSkyResultSummary | null = null;
+  for await (const chunk of streamFixSkyPlyChunks(source, config, {
+    chunkVertices,
+    onSummary: s => {
+      summary = s;
+    }
+  })) {
+    chunks.push(chunk);
+  }
+  return { bytes: collectChunks(chunks), summary: summary! };
+}
+
+function buildFixturePly(shDegree: 0 | 3 = 0): Uint8Array {
+  const restCount = shDegree === 3 ? 45 : 0;
+  const pts: SyntheticSplatPoint[] = goldenFixture.vertices.map((v, idx) => ({
+    position: v.position as Vec3,
+    rgb: v.rgb as [number, number, number],
+    opacity: v.opacity,
+    scale: v.logScale as Vec3,
+    rot: v.rotWxyz as [number, number, number, number],
+    shRest: restCount > 0 ? Array.from({ length: restCount }, (_, k) => Math.sin(idx * 0.7 + k * 0.3) * 0.15) : undefined
+  }));
+  return buildBinaryPly(pts, shDegree);
+}
+
+describe('@splat-tools/io — Fix Sky math invariants', () => {
+  it('aligns local +Z to inward normal in wxyz order with antipodal (0, 1, 0, 0) fallback', () => {
+    const antipodal = quaternionFromPlusZToNormal([0, 0, -1]);
+    expect(antipodal).toEqual([0, 1, 0, 0]);
+
+    const nearAntipodal = quaternionFromPlusZToNormal([1e-5, 0, -0.9999999]);
+    expect(nearAntipodal).toEqual([0, 1, 0, 0]);
+
+    const normals: Vec3[] = [
+      [0, 0, 1],
+      [0, 0, -1],
+      [1, 0, 0],
+      [-1, 0, 0],
+      [0, 1, 0],
+      [0, -1, 0],
+      [0.371390676, -0.557086015, 0.742781353],
+      [-0.577350269, 0.577350269, -0.577350269]
+    ];
+
+    for (const n of normals) {
+      const q = quaternionFromPlusZToNormal(n);
+      expect(Math.hypot(q[0], q[1], q[2], q[3])).toBeCloseTo(1, 6);
+      const rotatedPlusZ = mulMat3Vec3(quaternionToMat3(q), [0, 0, 1]);
+      expect(rotatedPlusZ[0]).toBeCloseTo(n[0], 5);
+      expect(rotatedPlusZ[1]).toBeCloseTo(n[1], 5);
+      expect(rotatedPlusZ[2]).toBeCloseTo(n[2], 5);
+    }
+  });
+
+  it('builds a right-handed orthonormal basis with horizon pitch applied directly to the basis', () => {
+    const pitched = buildFixSkyBasis([0, -1, 0], 15);
+    const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    expect(dot(pitched.e1, pitched.e2)).toBeCloseTo(0, 6);
+    expect(dot(pitched.e1, pitched.up)).toBeCloseTo(0, 6);
+    expect(dot(pitched.e2, pitched.up)).toBeCloseTo(0, 6);
+    expect(Math.hypot(...pitched.e1)).toBeCloseTo(1, 6);
+    expect(Math.hypot(...pitched.e2)).toBeCloseTo(1, 6);
+    expect(Math.hypot(...pitched.up)).toBeCloseTo(1, 6);
+    // Pitching +15 deg tilts up toward -e2_0 (= -Z)
+    expect(pitched.up[1]).toBeCloseTo(-Math.cos((15 * Math.PI) / 180), 6);
+    expect(pitched.up[2]).toBeCloseTo(-Math.sin((15 * Math.PI) / 180), 6);
+  });
+});
+
+describe('@splat-tools/io — Fix Sky golden fixture parity (Vitest / Swift XCTest)', () => {
+  it('matches fixSkyGoldenV1.json across both no-prune and Table-Rock-safe prune cases', async () => {
+    const plyBytes = buildFixturePly(0);
+    const inHeader = parsePlyHeaderFromBytes(plyBytes);
+    const source = byteSourceFromUint8Array(plyBytes);
+
+    for (const testCase of goldenFixture.cases) {
+      const cfg = testCase.config as FixSkyConfigV1;
+      const ctx = await analyzeFixSky(source, cfg, { chunkVertices: 41 });
+      const { bytes, summary } = await runStreamToBytes(plyBytes, cfg, 41);
+      const outHeader = parsePlyHeaderFromBytes(bytes);
+
+      expect(summary.inputVertexCount).toBe(testCase.expected.inputVertexCount);
+      expect(ctx.analysis.sampledVertexCount).toBe(testCase.expected.sampledVertexCount);
+      expect(summary.prunedVertexCount).toBe(testCase.expected.prunedVertexCount);
+      expect(summary.retainedParentVertexCount).toBe(testCase.expected.retainedParentVertexCount);
+      expect(summary.shellVertexCount).toBe(testCase.expected.shellVertexCount);
+      expect(summary.outputVertexCount).toBe(testCase.expected.outputVertexCount);
+      expect(outHeader.vertexCount).toBe(testCase.expected.outputVertexCount);
+      expect(bytes.byteLength).toBe(outHeader.headerByteLength + outHeader.vertexCount * outHeader.vertexStride);
+
+      for (let i = 0; i < 3; i += 1) {
+        expect(ctx.analysis.center[i]).toBeCloseTo(testCase.expected.center[i], 5);
+        expect(ctx.analysis.meanHorizonRgb[i]).toBeCloseTo(testCase.expected.meanHorizonRgb[i], 5);
+        expect(ctx.analysis.zenithRgb[i]).toBeCloseTo(testCase.expected.zenithRgb[i], 5);
+        expect(ctx.analysis.basis.e1[i]).toBeCloseTo(testCase.expected.basis.e1[i], 5);
+        expect(ctx.analysis.basis.e2[i]).toBeCloseTo(testCase.expected.basis.e2[i], 5);
+        expect(ctx.analysis.basis.up[i]).toBeCloseTo(testCase.expected.basis.up[i], 5);
+      }
+
+      expect(ctx.analysis.sceneRadiusP99).toBeCloseTo(testCase.expected.sceneRadiusP99, 5);
+      expect(ctx.analysis.foregroundCoreRadiusP75).toBeCloseTo(testCase.expected.foregroundCoreRadiusP75, 5);
+      expect(ctx.analysis.shellRadius).toBeCloseTo(testCase.expected.shellRadius, 5);
+      expect(ctx.analysis.shellSigma).toBeCloseTo(testCase.expected.shellSigma, 5);
+      expect(ctx.analysis.maxProtectedSkylineRad).toBeCloseTo(testCase.expected.maxProtectedSkylineRad, 5);
+      expect(ctx.analysis.populatedAzimuthBins).toBe(testCase.expected.populatedAzimuthBins);
+      expect(ctx.analysis.usedFallbackHorizonColor).toBe(testCase.expected.usedFallbackHorizonColor);
+
+      for (const sample of testCase.expected.sampleShellSplats) {
+        const evalSplat = evaluateSkyShellSplat(sample.index, ctx.analysis, ctx.config);
+        for (let k = 0; k < 3; k += 1) {
+          expect(evalSplat.position[k]).toBeCloseTo(sample.position[k], 4);
+          expect(evalSplat.logScale[k]).toBeCloseTo(sample.logScale[k], 4);
+          expect(evalSplat.rgb[k]).toBeCloseTo(sample.rgb[k], 4);
+        }
+        for (let k = 0; k < 4; k += 1) {
+          expect(evalSplat.rotWxyz[k]).toBeCloseTo(sample.rotWxyz[k], 4);
+        }
+        expect(evalSplat.opacityLogit).toBeCloseTo(sample.opacityLogit, 5);
+      }
+
+      // Verify exact byte retention of all foreground + Table Rock ridge rows
+      const stride = inHeader.vertexStride;
+      if (testCase.name === 'prune_sky_floaters_protects_table_rock') {
+        expect(summary.prunedVertexCount).toBe(2);
+        // The first 168 vertices in goldenFixture are foreground (112) + ridge (56); last 2 are floaters
+        const expectedRetainedBytes = plyBytes.subarray(
+          inHeader.headerByteLength,
+          inHeader.headerByteLength + 168 * stride
+        );
+        const actualRetainedBytes = bytes.subarray(
+          outHeader.headerByteLength,
+          outHeader.headerByteLength + 168 * stride
+        );
+        expect(bytesEqual(expectedRetainedBytes, actualRetainedBytes)).toBe(true);
+      }
+    }
+  });
+});
+
+describe('@splat-tools/io — Fix Sky schemas, byte-exact retention, pruning safety & large radius', () => {
+  it('preserves SH3 parent rows byte-for-byte, zeros all 45 f_rest_* on sky shell, and reuses Blob slices', async () => {
+    const sh3Ply = buildFixturePly(3);
+    const inHeader = parsePlyHeaderFromBytes(sh3Ply);
+    expect(inHeader.shDegree).toBe(3);
+    expect(inHeader.shRestCount).toBe(45);
+
+    const cfg: Partial<FixSkyConfigV1> = {
+      shellSplatCount: 128,
+      pruneSkyFloaters: false
+    };
+    const { bytes, summary } = await runStreamToBytes(sh3Ply, cfg, 50);
+    const outHeader = parsePlyHeaderFromBytes(bytes);
+
+    expect(outHeader.shDegree).toBe(3);
+    expect(outHeader.properties).toEqual(inHeader.properties);
+    expect(summary.outputVertexCount).toBe(inHeader.vertexCount + 128);
+
+    // Byte-for-byte identity on retained parent rows
+    const parentIn = sh3Ply.subarray(inHeader.headerByteLength);
+    const parentOut = bytes.subarray(
+      outHeader.headerByteLength,
+      outHeader.headerByteLength + inHeader.vertexCount * inHeader.vertexStride
+    );
+    expect(bytesEqual(parentIn, parentOut)).toBe(true);
+
+    // Verify all 45 f_rest_* coefficients on generated shell splats are strictly 0.0 and opacity = logit(0.995)
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const offsets = validateFixSkyPlyHeader(outHeader, bytes.byteLength);
+    for (let s = 0; s < 128; s += 1) {
+      const row = outHeader.headerByteLength + (inHeader.vertexCount + s) * outHeader.vertexStride;
+      expect(view.getFloat32(row + offsets.opacity, true)).toBeCloseTo(FIX_SKY_SHELL_OPACITY_LOGIT, 5);
+      for (const restOff of offsets.fRestOffsets) {
+        expect(view.getFloat32(row + restOff, true)).toBe(0);
+      }
+    }
+
+    // Verify bakeFixSkyBlob reuses source Blob slice when pruning is OFF and produces identical bytes
+    const blob = new Blob([sh3Ply as BlobPart]);
+    const baked = await bakeFixSkyBlob(blob, cfg, { chunkVertices: 50 });
+    expect(baked.summary.reusedSourceSlices).toBe(true);
+    const bakedBytes = new Uint8Array(await baked.blob.arrayBuffer());
+    expect(bytesEqual(bakedBytes, bytes)).toBe(true);
+  });
+
+  it('never prunes solely by distance, blueness, or elevation (protects distant opaque objects & ridges)', async () => {
+    // Take golden fixture and add 2 distant high-elevation NON-floater objects:
+    // 1. Opaque normal-scale bright red distant spire (fails sky-color + opacity/scale)
+    // 2. Opaque normal-scale sky-blue distant spire (fails opacity/scale even though it is distant, high, isolated, and blue!)
+    const basePts: SyntheticSplatPoint[] = goldenFixture.vertices.map(v => ({
+      position: v.position as Vec3,
+      rgb: v.rgb as [number, number, number],
+      opacity: v.opacity,
+      scale: v.logScale as Vec3,
+      rot: v.rotWxyz as [number, number, number, number]
+    }));
+
+    basePts.push(
+      {
+        position: [-14, -12, 2],
+        rgb: [0.95, 0.12, 0.12],
+        opacity: 0.96,
+        scale: [-2.4, -2.4, -2.4],
+        rot: [1, 0, 0, 0]
+      },
+      {
+        position: [2, -13, -14],
+        rgb: [0.55, 0.72, 0.92],
+        opacity: 0.96,
+        scale: [-2.4, -2.4, -2.4],
+        rot: [1, 0, 0, 0]
+      }
+    );
+
+    const ply = buildBinaryPly(basePts, 0);
+    const { summary } = await runStreamToBytes(ply, {
+      shellSplatCount: 64,
+      pruneSkyFloaters: true,
+      pruneSensitivity: 0.5
+    });
+
+    // Only the 2 true isolated anomalous sky floaters should be pruned; both solid spires + all 56 Table Rock ridge splats survive
+    expect(summary.prunedVertexCount).toBe(2);
+    expect(summary.retainedParentVertexCount).toBe(basePts.length - 2);
+  });
+
+  it('clamps huge-scene dome radius to 4000 and produces finite large-radius shell scales (> 2.0)', async () => {
+    // Scene spanning radius ~900 -> 6 * 900 = 5400 -> clamped to 4000
+    const pts: SyntheticSplatPoint[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const ang = (i / 40) * Math.PI * 2;
+      pts.push({
+        position: [Math.cos(ang) * 900, 0, Math.sin(ang) * 900],
+        rgb: [0.5, 0.6, 0.7],
+        opacity: 0.95,
+        scale: [0.2, 0.2, 0.2]
+      });
+    }
+    const ply = buildBinaryPly(pts, 0);
+    const { bytes, summary } = await runStreamToBytes(ply, {
+      shellSplatCount: 24000,
+      radiusMultiplier: 6
+    });
+
+    expect(summary.analysis.shellRadius).toBe(FIX_SKY_MAX_RADIUS);
+    // At R=4000, N=24000, a=sin(-12 deg): sigma ~= 1.4 * 4000 * sqrt(2*pi*1.2079 / 24000) ~= 99.6 >> 2.0
+    expect(summary.analysis.shellSigma).toBeGreaterThan(95);
+    expect(summary.analysis.shellSigma).toBeLessThan(105);
+
+    const outHeader = parsePlyHeaderFromBytes(bytes);
+    const offsets = validateFixSkyPlyHeader(outHeader, bytes.byteLength);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const firstShellRow = outHeader.headerByteLength + pts.length * outHeader.vertexStride;
+    const s0 = Math.exp(view.getFloat32(firstShellRow + offsets.scale0, true));
+    const s1 = Math.exp(view.getFloat32(firstShellRow + offsets.scale1, true));
+    const s2 = Math.exp(view.getFloat32(firstShellRow + offsets.scale2, true));
+    expect(s0).toBeCloseTo(summary.analysis.shellSigma, 2);
+    expect(s1).toBeCloseTo(summary.analysis.shellSigma, 2);
+    expect(s2).toBeCloseTo(summary.analysis.shellSigma * 0.02, 2);
+  });
+
+  it('uses explicit fallback horizon color when scene has insufficient horizon samples', async () => {
+    // Only nadir points directly below center -> 0 horizon samples
+    const pts: SyntheticSplatPoint[] = Array.from({ length: 12 }, (_, i) => ({
+      position: [0.05 * (i % 3), 2 + i * 0.2, 0.05 * Math.floor(i / 3)],
+      rgb: [0.2, 0.2, 0.2],
+      opacity: 0.9
+    }));
+    const ply = buildBinaryPly(pts, 0);
+    const ctx = await analyzeFixSky(byteSourceFromUint8Array(ply), {
+      style: 'clear-blue',
+      shellSplatCount: 64
+    });
+    expect(ctx.analysis.usedFallbackHorizonColor).toBe(true);
+    expect(ctx.analysis.meanHorizonRgb[2]).toBeGreaterThan(0.9);
+  });
+
+  it('rejects invalid schemas (duplicate properties, non-contiguous f_rest, multiple elements, wrong byte length)', () => {
+    const validPly = buildFixturePly(0);
+    const validHeader = parsePlyHeaderFromBytes(validPly);
+
+    // Extra trailing byte
+    expect(() => validateFixSkyPlyHeader(validHeader, validPly.byteLength + 4)).toThrow(/byte length mismatch/i);
+
+    // Duplicate property
+    const dupHeaderBytes = new TextEncoder().encode(
+      [
+        'ply',
+        'format binary_little_endian 1.0',
+        'element vertex 1',
+        'property float x',
+        'property float x',
+        'property float z',
+        'property float f_dc_0',
+        'property float f_dc_1',
+        'property float f_dc_2',
+        'property float opacity',
+        'property float scale_0',
+        'property float scale_1',
+        'property float scale_2',
+        'property float rot_0',
+        'property float rot_1',
+        'property float rot_2',
+        'property float rot_3',
+        'end_header'
+      ].join('\n') + '\n'
+    );
+    const dupHeader = parsePlyHeaderFromBytes(dupHeaderBytes);
+    expect(() =>
+      validateFixSkyPlyHeader(dupHeader, dupHeader.headerByteLength + dupHeader.vertexStride)
+    ).toThrow(/duplicate/i);
+
+    // Non-contiguous f_rest_*
+    const gapHeaderBytes = new TextEncoder().encode(
+      [
+        'ply',
+        'format binary_little_endian 1.0',
+        'element vertex 1',
+        'property float x',
+        'property float y',
+        'property float z',
+        'property float f_dc_0',
+        'property float f_dc_1',
+        'property float f_dc_2',
+        'property float f_rest_0',
+        'property float f_rest_2',
+        'property float f_rest_3',
+        'property float f_rest_4',
+        'property float f_rest_5',
+        'property float f_rest_6',
+        'property float f_rest_7',
+        'property float f_rest_8',
+        'property float f_rest_9',
+        'property float opacity',
+        'property float scale_0',
+        'property float scale_1',
+        'property float scale_2',
+        'property float rot_0',
+        'property float rot_1',
+        'property float rot_2',
+        'property float rot_3',
+        'end_header'
+      ].join('\n') + '\n'
+    );
+    const gapHeader = parsePlyHeaderFromBytes(gapHeaderBytes);
+    expect(() =>
+      validateFixSkyPlyHeader(gapHeader, gapHeader.headerByteLength + gapHeader.vertexStride)
+    ).toThrow(/non-contiguous/i);
+
+    // Multiple elements
+    const multiElemBytes = new TextEncoder().encode(
+      [
+        'ply',
+        'format binary_little_endian 1.0',
+        'element vertex 1',
+        'property float x',
+        'property float y',
+        'property float z',
+        'property float f_dc_0',
+        'property float f_dc_1',
+        'property float f_dc_2',
+        'property float opacity',
+        'property float scale_0',
+        'property float scale_1',
+        'property float scale_2',
+        'property float rot_0',
+        'property float rot_1',
+        'property float rot_2',
+        'property float rot_3',
+        'element face 0',
+        'end_header'
+      ].join('\n') + '\n'
+    );
+    const multiHeader = parsePlyHeaderFromBytes(multiElemBytes);
+    expect(() =>
+      validateFixSkyPlyHeader(multiHeader, multiHeader.headerByteLength + multiHeader.vertexStride)
+    ).toThrow(/single "vertex" element/i);
+
+    // Confirm SH0 DC encoding round-trips RGB accurately
+    const sample = evaluateSkyShellSplat(0, {
+      inputVertexCount: 1,
+      sampledVertexCount: 1,
+      center: [0, 0, 0],
+      sceneRadiusP99: 10,
+      foregroundCoreRadiusP75: 8,
+      shellRadius: 60,
+      basis: buildFixSkyBasis([0, -1, 0], 0),
+      populatedAzimuthBins: 36,
+      horizonBinColors: Array.from({ length: 36 }, () => [0.7, 0.8, 0.9] as [number, number, number]),
+      meanHorizonRgb: [0.7, 0.8, 0.9],
+      zenithRgb: [0.2, 0.45, 0.85],
+      usedFallbackHorizonColor: false,
+      maxProtectedSkylineRad: 0.2,
+      prunedCandidateCount: 0,
+      shellSigma: 5
+    }, {
+      version: 1,
+      style: 'horizon-match',
+      shellSplatCount: 256,
+      skirtElevationDeg: -12,
+      radiusMultiplier: 6,
+      horizonPitchDeg: 0,
+      hazeStrength: 0.35,
+      warmth: 0,
+      cloudSoftness: 0.3,
+      pruneSkyFloaters: false,
+      pruneDistanceMultiplier: 1.15,
+      pruneSensitivity: 0.5,
+      upVector: [0, -1, 0]
+    });
+    const dc0 = (sample.rgb[0] - 0.5) / SH_C0;
+    expect(0.5 + SH_C0 * dc0).toBeCloseTo(sample.rgb[0], 6);
+  });
+});

@@ -36,6 +36,7 @@ export default defineConfig({
           if (id.includes('/tools/merge/')) return 'tool-merge';
           if (id.includes('/tools/flight/')) return 'tool-flight';
           if (id.includes('/tools/inspect/')) return 'tool-inspect';
+          if (id.includes('/tools/sky/')) return 'tool-sky';
           if (id.includes('/packages/viewer/')) return 'pkg-viewer';
           if (id.includes('/packages/io/')) return 'pkg-io';
           if (id.includes('/packages/contracts/')) return 'pkg-contracts';

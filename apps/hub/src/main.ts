@@ -2,7 +2,7 @@ import type { ToolCommandRegistry } from '@splat-tools/contracts';
 import { createFileTray } from './fileTray';
 import './style.css';
 
-type RouteId = 'home' | 'merge' | 'flight' | 'inspect' | 'play' | 'colliders';
+type RouteId = 'home' | 'merge' | 'flight' | 'inspect' | 'play' | 'colliders' | 'sky';
 
 declare global {
   interface Window {
@@ -43,7 +43,9 @@ const TOOLS = [
     '<path d="M52 58Q96 18 122 44T188 34" stroke="#38bdf8" stroke-width="1.6" fill="none"/><path d="M56 66Q100 30 126 52T186 46" stroke="#e879f9" stroke-width="1.3" stroke-opacity=".65" fill="none"/><circle cx="120" cy="48" r="14" stroke="#4ade80" stroke-dasharray="3 2" stroke-opacity=".7"/>'
   ],
   ['colliders', 'colliders.json', 'Hull · Glass · Clearance',
-    '<g stroke="#38bdf8" stroke-width="1.5"><path d="M74 30l46-19 46 19v31l-46 17-46-17zM74 30l46 19 46-19M120 49v29"/><path stroke="#4ade80" stroke-dasharray="4 3" d="M74 61l46-19 46 19M120 11v31"/></g>']
+    '<g stroke="#38bdf8" stroke-width="1.5"><path d="M74 30l46-19 46 19v31l-46 17-46-17zM74 30l46 19 46-19M120 49v29"/><path stroke="#4ade80" stroke-dasharray="4 3" d="M74 61l46-19 46 19M120 11v31"/></g>'],
+  ['sky', 'Fix Sky', 'Spherical sky dome & floater prune.',
+    '<path d="M44 62a76 46 0 0 1 152 0" stroke="#38bdf8" stroke-width="1.6" fill="#38bdf8" fill-opacity=".1"/><path d="M44 62h152" stroke="#94a3b8" stroke-opacity=".5" stroke-dasharray="3 3"/><path d="M60 62l26-16 20 8 28-14 26 22" stroke="#4ade80" stroke-width="1.4" stroke-opacity=".8"/>']
 ] as const;
 
 const tray = createFileTray();
@@ -62,6 +64,7 @@ function resolveRoute(pathname: string): RouteId {
   if (clean === '/flight' || clean.startsWith('/flight/')) return 'flight';
   if (clean === '/inspect' || clean.startsWith('/inspect/')) return 'inspect';
   if (clean === '/colliders' || clean.startsWith('/colliders/')) return 'colliders';
+  if (clean === '/sky' || clean.startsWith('/sky/')) return 'sky';
   if (clean === '/play' || clean.startsWith('/play/')) return 'play';
   return 'home';
 }
@@ -95,7 +98,7 @@ function boot(): void {
   ).join('');
 
   root.innerHTML =
-    `<header class="hub-bar"><div class="hub-left"><a class="brand" href="/" data-route="home"><svg class="brand-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="7.5" stroke="#38bdf8" stroke-width="1.6" stroke-opacity=".85"/><circle cx="12" cy="12" r="2.6" fill="#38bdf8"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-opacity=".7"/></svg><span>tools.monroes.space</span></a><nav class="hub-nav" aria-label="Splat tools"><a href="/merge" data-route="merge">Merge</a><a href="/flight" data-route="flight">Flight</a><a href="/inspect" data-route="inspect">Inspect</a><a href="/play" data-route="play">Play</a><a href="/colliders" data-route="colliders">Colliders</a></nav></div><div class="hub-right"><nav class="net-links" aria-label="Monroe network">${netLinks}</nav><div class="hub-status"><label class="tray-pill" title="Drop local files to share across tools"><span data-tray-label>Tray: 0</span><input type="file" multiple accept=".ply,.splat,.sog,.json" data-tray-input/></label><span class="privacy-pill" title="Local file processing · no file uploads"><span class="live-dot" aria-hidden="true"></span>Local</span></div></div></header><main class="hub-main" data-hub-stage></main>`;
+    `<header class="hub-bar"><div class="hub-left"><a class="brand" href="/" data-route="home"><svg class="brand-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="7.5" stroke="#38bdf8" stroke-width="1.6" stroke-opacity=".85"/><circle cx="12" cy="12" r="2.6" fill="#38bdf8"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-opacity=".7"/></svg><span>tools.monroes.space</span></a><nav class="hub-nav" aria-label="Splat tools"><a href="/merge" data-route="merge">Merge</a><a href="/flight" data-route="flight">Flight</a><a href="/inspect" data-route="inspect">Inspect</a><a href="/play" data-route="play">Play</a><a href="/colliders" data-route="colliders">Colliders</a><a href="/sky" data-route="sky">Sky</a></nav></div><div class="hub-right"><nav class="net-links" aria-label="Monroe network">${netLinks}</nav><div class="hub-status"><label class="tray-pill" title="Drop local files to share across tools"><span data-tray-label>Tray: 0</span><input type="file" multiple accept=".ply,.splat,.sog,.json" data-tray-input/></label><span class="privacy-pill" title="Local file processing · no file uploads"><span class="live-dot" aria-hidden="true"></span>Local</span></div></div></header><main class="hub-main" data-hub-stage></main>`;
 
   const stage = root.querySelector<HTMLElement>('[data-hub-stage]')!;
   const trayLabel = root.querySelector<HTMLElement>('[data-tray-label]')!;
@@ -158,6 +161,10 @@ function boot(): void {
       const mod = await import('../../../tools/colliders/src/index');
       if (epoch !== mountEpoch) return;
       unmountCurrent = mod.mountColliders(stage, hostContext);
+    } else if (route === 'sky') {
+      const mod = await import('../../../tools/sky/src/index');
+      if (epoch !== mountEpoch) return;
+      unmountCurrent = mod.mountSkyTool(stage, hostContext);
     } else if (route === 'play') {
       const mod = await import('@splat-tools/play');
       if (epoch !== mountEpoch) return;
