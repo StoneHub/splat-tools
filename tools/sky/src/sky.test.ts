@@ -22,7 +22,7 @@ describe('tools/sky — demo scene & large-scale PLY preview decoding', () => {
     expect(withPrune.analysis.prunedCandidateCount).toBe(2);
   });
 
-  it('decodes baked large-radius Fix Sky shell scales (> 2.0) without 2.0 clamp distortion', async () => {
+  it('keeps default 2.0 maxScale clamp unchanged for /play while allowing opt-in maxScale for large-radius sky shells', async () => {
     const demoBytes = buildFixSkyDemoPly();
     const { blob, summary } = await bakeFixSkyBlob(new Blob([demoBytes as BlobPart]), {
       shellSplatCount: 512,
@@ -33,13 +33,23 @@ describe('tools/sky — demo scene & large-scale PLY preview decoding', () => {
     expect(summary.reusedSourceSlices).toBe(true);
 
     const buf = await blob.arrayBuffer();
-    const parsed = parsePlySplat(buf, 'table-rock-demo-fix-sky.ply', { normalize: false, flipY: false });
-    expect(parsed.count).toBe(summary.outputVertexCount);
-
-    // Check first baked sky-shell splat scale preserves sigma > 20 without clamping to 2.0
     const shellIdx = summary.retainedParentVertexCount * 3;
-    expect(parsed.scales[shellIdx]).toBeCloseTo(summary.analysis.shellSigma, 2);
-    expect(parsed.scales[shellIdx + 1]).toBeCloseTo(summary.analysis.shellSigma, 2);
-    expect(parsed.scales[shellIdx + 2]).toBeCloseTo(summary.analysis.shellSigma * 0.02, 2);
+
+    // Default behavior (no maxScale option) stays clamped at 2.0 so /play & physics are unaffected
+    const defaultParsed = parsePlySplat(buf, 'table-rock-demo-fix-sky.ply', { normalize: false, flipY: false });
+    expect(defaultParsed.count).toBe(summary.outputVertexCount);
+    expect(defaultParsed.scales[shellIdx]).toBe(2.0);
+    expect(defaultParsed.scales[shellIdx + 1]).toBe(2.0);
+
+    // Opt-in maxScale decodes large sky-shell sigma > 20 without 2.0 clamp distortion
+    const optInParsed = parsePlySplat(buf, 'table-rock-demo-fix-sky.ply', {
+      normalize: false,
+      flipY: false,
+      maxScale: 1000
+    });
+    expect(optInParsed.count).toBe(summary.outputVertexCount);
+    expect(optInParsed.scales[shellIdx]).toBeCloseTo(summary.analysis.shellSigma, 2);
+    expect(optInParsed.scales[shellIdx + 1]).toBeCloseTo(summary.analysis.shellSigma, 2);
+    expect(optInParsed.scales[shellIdx + 2]).toBeCloseTo(summary.analysis.shellSigma * 0.02, 2);
   });
 });

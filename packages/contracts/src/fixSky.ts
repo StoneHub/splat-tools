@@ -1,6 +1,9 @@
+import type { JsonSchemaProperty } from './commands';
 import { isFiniteNumber, isVec3, type ValidationResult, type Vec3 } from './math';
 
 export type FixSkyStyle = 'horizon-match' | 'clear-blue' | 'soft-overcast';
+
+export const FIX_SKY_MAX_RADIUS = 4000;
 
 export const FIX_SKY_STYLES: readonly FixSkyStyle[] = [
   'horizon-match',
@@ -98,6 +101,8 @@ export interface FixSkyAnalysisSummary {
   maxProtectedSkylineRad: number;
   /** Exact count of parent splats matched by the Table-Rock-safe floater pruner (0 when disabled). */
   prunedCandidateCount: number;
+  /** Count of prior baked Fix Sky shell vertices detected and excluded/replaced (0 when none). */
+  priorShellVertexCount?: number;
   /** Tangent disk linear scale sigma for baked sky-shell Gaussians. */
   shellSigma: number;
 }
@@ -108,11 +113,31 @@ export interface FixSkyResultSummary {
   inputVertexCount: number;
   retainedParentVertexCount: number;
   prunedVertexCount: number;
+  priorShellVertexCount?: number;
   shellVertexCount: number;
   outputVertexCount: number;
   outputByteLength: number;
   reusedSourceSlices: boolean;
 }
+
+export const FIX_SKY_CONFIG_V1_SCHEMA: JsonSchemaProperty = {
+  type: 'object',
+  properties: {
+    style: { type: 'string', enum: FIX_SKY_STYLES },
+    shellSplatCount: { type: 'integer', minimum: 64, maximum: 120000 },
+    skirtElevationDeg: { type: 'number', minimum: -60, maximum: 0 },
+    radiusMultiplier: { type: 'number', minimum: 1.5, maximum: 50 },
+    horizonPitchDeg: { type: 'number', minimum: -45, maximum: 45 },
+    hazeStrength: { type: 'number', minimum: 0, maximum: 1 },
+    warmth: { type: 'number', minimum: -1, maximum: 1 },
+    cloudSoftness: { type: 'number', minimum: 0, maximum: 1 },
+    pruneSkyFloaters: { type: 'boolean' },
+    pruneDistanceMultiplier: { type: 'number', minimum: 0.5, maximum: 5 },
+    pruneSensitivity: { type: 'number', minimum: 0, maximum: 1 },
+    upVector: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+    minRadius: { type: 'number', minimum: 0, maximum: FIX_SKY_MAX_RADIUS }
+  }
+};
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -165,8 +190,31 @@ export function normalizeFixSkyConfig(partial?: Partial<FixSkyConfigV1>): FixSky
       ? clamp(src.pruneSensitivity, 0, 1)
       : DEFAULT_FIX_SKY_CONFIG_V1.pruneSensitivity,
     upVector,
-    minRadius: isFiniteNumber(src.minRadius) ? Math.max(0, src.minRadius) : 0
+    minRadius: isFiniteNumber(src.minRadius) ? clamp(src.minRadius, 0, FIX_SKY_MAX_RADIUS) : 0
   };
+}
+
+export function fixSkyConfigsEqual(a: FixSkyConfigV1, b: FixSkyConfigV1): boolean {
+  const upA = a.upVector ?? DEFAULT_FIX_SKY_UP_VECTOR;
+  const upB = b.upVector ?? DEFAULT_FIX_SKY_UP_VECTOR;
+  return (
+    a.version === b.version &&
+    a.style === b.style &&
+    a.shellSplatCount === b.shellSplatCount &&
+    a.skirtElevationDeg === b.skirtElevationDeg &&
+    a.radiusMultiplier === b.radiusMultiplier &&
+    a.horizonPitchDeg === b.horizonPitchDeg &&
+    a.hazeStrength === b.hazeStrength &&
+    a.warmth === b.warmth &&
+    a.cloudSoftness === b.cloudSoftness &&
+    a.pruneSkyFloaters === b.pruneSkyFloaters &&
+    a.pruneDistanceMultiplier === b.pruneDistanceMultiplier &&
+    a.pruneSensitivity === b.pruneSensitivity &&
+    (a.minRadius ?? 0) === (b.minRadius ?? 0) &&
+    upA[0] === upB[0] &&
+    upA[1] === upB[1] &&
+    upA[2] === upB[2]
+  );
 }
 
 export function validateFixSkyConfig(value: unknown): ValidationResult<FixSkyConfigV1> {
@@ -215,8 +263,11 @@ export function validateFixSkyConfig(value: unknown): ValidationResult<FixSkyCon
       errors.push('upVector must be a non-zero finite Vec3');
     }
   }
-  if (obj.minRadius !== undefined && (!isFiniteNumber(obj.minRadius) || obj.minRadius < 0)) {
-    errors.push('minRadius must be a non-negative finite number');
+  if (
+    obj.minRadius !== undefined &&
+    (!isFiniteNumber(obj.minRadius) || obj.minRadius < 0 || obj.minRadius > FIX_SKY_MAX_RADIUS)
+  ) {
+    errors.push(`minRadius must be in [0, ${FIX_SKY_MAX_RADIUS}]`);
   }
 
   if (errors.length > 0) return { ok: false, errors };

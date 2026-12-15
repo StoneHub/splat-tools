@@ -283,7 +283,7 @@ export function parsePlySplat(
   name = 'splat_scene.ply',
   options: { normalize?: boolean; flipY?: boolean; maxScale?: number } = {},
 ): GaussianSplatScene {
-  const maxScale = options.maxScale ?? 1000.0;
+  const maxScale = options.maxScale ?? 2.0;
   const header = parsePlyHeader(buffer);
   const { vertexCount, properties, format, headerEndIndex } = header;
 
@@ -531,7 +531,7 @@ export function parseDotSplat(
   name = 'splat_scene.splat',
   options: { normalize?: boolean; flipY?: boolean; maxScale?: number } = {},
 ): GaussianSplatScene {
-  const maxScale = options.maxScale ?? 1000.0;
+  const maxScale = options.maxScale ?? 2.0;
   if (buffer.byteLength % 32 !== 0 || buffer.byteLength === 0) {
     throw new Error(`Invalid .splat file size: ${buffer.byteLength} (must be a multiple of 32).`);
   }

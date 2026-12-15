@@ -2,8 +2,10 @@ import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   DEFAULT_FIX_SKY_CONFIG_V1,
+  FIX_SKY_CONFIG_V1_SCHEMA,
   FIX_SKY_STYLES,
   createCommandRegistry,
+  fixSkyConfigsEqual,
   normalizeFixSkyConfig,
   type FixSkyConfigV1,
   type FixSkyResultSummary,
@@ -31,6 +33,16 @@ export interface SkyToolHostContext {
 }
 
 type ViewMode = 'after' | 'before';
+type SkyCameraPreset = 'horizon' | 'sky' | 'overview';
+
+const SKY_CAMERA_PRESETS: readonly SkyCameraPreset[] = ['horizon', 'sky', 'overview'] as const;
+
+interface ValidatedAnalysisSnapshot {
+  readonly file: File;
+  readonly fileToken: number;
+  readonly config: FixSkyConfigV1;
+  readonly ctx: FixSkyAnalysisContext;
+}
 
 const STYLE_LABELS: Record<FixSkyStyle, string> = {
   'horizon-match': 'Horizon Match',
@@ -74,6 +86,12 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
           <button type="button" data-view="before" aria-pressed="false">Before</button>
           <button type="button" data-view="after" aria-pressed="true">After</button>
           <button type="button" data-action="flipUp" data-up-btn>-Y Up</button>
+        </div>
+        <div class="sky-row">
+          <button type="button" data-cam="horizon" aria-pressed="true">Horizon</button>
+          <button type="button" data-cam="sky" aria-pressed="false">Sky</button>
+          <button type="button" data-cam="overview" aria-pressed="false">Overview</button>
+          <button type="button" data-action="resetCamera">Reset</button>
         </div>
         <hr>
         <label>Sky Style
@@ -149,12 +167,22 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
   let disposed = false;
   let busy = false;
   let analysisEpoch = 0;
+  let fileEpoch = 0;
   let currentFile: File | null = null;
+  let currentFileToken = 0;
   let currentConfig: FixSkyConfigV1 = normalizeFixSkyConfig(DEFAULT_FIX_SKY_CONFIG_V1);
   let currentCtx: FixSkyAnalysisContext | null = null;
+  let currentCtxSnapshot: ValidatedAnalysisSnapshot | null = null;
   let lastSummary: FixSkyResultSummary | null = null;
   let viewMode: ViewMode = 'after';
+  let currentCameraPreset: SkyCameraPreset = 'horizon';
   let hasFramedSource = false;
+
+  function invalidateAnalysisContext(): void {
+    analysisEpoch += 1;
+    currentCtx = null;
+    currentCtxSnapshot = null;
+  }
 
   const draw = () => {
     if (!disposed) renderer.render(scene, camera);
@@ -227,6 +255,9 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
 
     root.querySelectorAll<HTMLButtonElement>('[data-view]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.view === viewMode));
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.cam === currentCameraPreset));
     });
   }
 
@@ -320,6 +351,35 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
     horizonGroup.add(new T.Line(ringGeo, ringMat));
   }
 
+  function applyCameraPreset(preset: SkyCameraPreset): {
+    preset: SkyCameraPreset;
+    position: Vec3;
+    target: Vec3;
+  } {
+    currentCameraPreset = preset;
+    const r = Math.max(0.5, currentCtx?.analysis.sceneRadiusP99 ?? 10);
+    if (preset === 'sky') {
+      orbit.target.set(0, r * 0.85, 0);
+      camera.position.set(0, r * 0.12, r * 0.65);
+    } else if (preset === 'overview') {
+      orbit.target.set(0, 0, 0);
+      camera.position.set(r * 1.4, r * 1.15, r * 1.4);
+    } else {
+      orbit.target.set(0, r * 0.08, 0);
+      camera.position.set(r * 0.9, r * 0.25, r * 1.15);
+    }
+    orbit.update();
+    root.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.cam === preset));
+    });
+    draw();
+    return {
+      preset,
+      position: [camera.position.x, camera.position.y, camera.position.z],
+      target: [orbit.target.x, orbit.target.y, orbit.target.z]
+    };
+  }
+
   function applyWorldOrientation(ctx: FixSkyAnalysisContext, reframeCamera: boolean): void {
     const up = ctx.config.upVector ?? [0, -1, 0];
     const upVec = new T.Vector3(up[0], up[1], up[2]).normalize();
@@ -341,32 +401,55 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
     camera.updateProjectionMatrix();
 
     if (reframeCamera) {
-      orbit.target.set(0, r * 0.08, 0);
-      camera.position.set(r * 0.9, r * 0.25, r * 1.15);
-      orbit.update();
+      applyCameraPreset('horizon');
     }
   }
 
   async function runAnalysis(reframeCamera = false): Promise<FixSkyAnalysisContext> {
     if (!currentFile) throw new Error('Load a .ply file first');
+    const targetFile = currentFile;
+    const targetFileToken = currentFileToken;
+    const targetConfig = normalizeFixSkyConfig(currentConfig);
     const epoch = ++analysisEpoch;
     setError('');
     hudEl.textContent = 'Analyzing…';
 
-    const source = byteSourceFromBlob(currentFile);
-    const ctx = await analyzeFixSky(source, currentConfig, {
+    const source = byteSourceFromBlob(targetFile);
+    const ctx = await analyzeFixSky(source, targetConfig, {
       onProgress: f => {
         if (!disposed && epoch === analysisEpoch) {
           hudEl.textContent = `Analyzing ${Math.round(f * 100)}%…`;
         }
       }
     });
-    if (disposed || epoch !== analysisEpoch) return ctx;
+    if (
+      disposed ||
+      epoch !== analysisEpoch ||
+      currentFile !== targetFile ||
+      currentFileToken !== targetFileToken ||
+      !fixSkyConfigsEqual(currentConfig, targetConfig)
+    ) {
+      return ctx;
+    }
 
     const sampled = await sampleFixSkyPreviewSplats(source, ctx, { sampleLimit: 60_000 });
-    if (disposed || epoch !== analysisEpoch) return ctx;
+    if (
+      disposed ||
+      epoch !== analysisEpoch ||
+      currentFile !== targetFile ||
+      currentFileToken !== targetFileToken ||
+      !fixSkyConfigsEqual(currentConfig, targetConfig)
+    ) {
+      return ctx;
+    }
 
     currentCtx = ctx;
+    currentCtxSnapshot = {
+      file: targetFile,
+      fileToken: targetFileToken,
+      config: targetConfig,
+      ctx
+    };
     disposeGroup(retainedGroup);
     disposeGroup(prunedGroup);
 
@@ -423,6 +506,8 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
 
   async function loadPlyFile(file: File): Promise<FixSkyAnalysisContext> {
     currentFile = file;
+    currentFileToken = ++fileEpoch;
+    invalidateAnalysisContext();
     lastSummary = null;
     hasFramedSource = false;
     setBusy(false);
@@ -440,19 +525,52 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
   async function bakeOutput(download: boolean): Promise<FixSkyResultSummary> {
     if (!currentFile) throw new Error('Load a .ply file first');
     if (busy) throw new Error('Bake already in progress');
+    // Bind bake/export to an immutable validated snapshot of (file, token, config)
+    const targetFile = currentFile;
+    const targetFileToken = currentFileToken;
+    const targetConfig = normalizeFixSkyConfig(currentConfig);
     setBusy(true);
     setError('');
     try {
-      const ctx = currentCtx ?? (await runAnalysis(false));
+      let ctx: FixSkyAnalysisContext;
+      if (
+        currentCtxSnapshot &&
+        currentCtxSnapshot.file === targetFile &&
+        currentCtxSnapshot.fileToken === targetFileToken &&
+        fixSkyConfigsEqual(currentCtxSnapshot.config, targetConfig)
+      ) {
+        ctx = currentCtxSnapshot.ctx;
+      } else {
+        hudEl.textContent = 'Analyzing…';
+        ctx = await analyzeFixSky(byteSourceFromBlob(targetFile), targetConfig, {
+          onProgress: f => {
+            if (!disposed) hudEl.textContent = `Analyzing ${Math.round(f * 100)}%…`;
+          }
+        });
+        if (
+          !disposed &&
+          currentFile === targetFile &&
+          currentFileToken === targetFileToken &&
+          fixSkyConfigsEqual(currentConfig, targetConfig)
+        ) {
+          currentCtx = ctx;
+          currentCtxSnapshot = {
+            file: targetFile,
+            fileToken: targetFileToken,
+            config: targetConfig,
+            ctx
+          };
+        }
+      }
       hudEl.textContent = 'Baking .PLY…';
-      const { blob, summary } = await bakeFixSkyBlob(currentFile, currentConfig, {
+      const { blob, summary } = await bakeFixSkyBlob(targetFile, targetConfig, {
         analysisContext: ctx,
         onProgress: f => {
           if (!disposed) hudEl.textContent = `Baking ${Math.round(f * 100)}%…`;
         }
       });
       lastSummary = summary;
-      const outFile = new File([blob], fixedOutputName(currentFile.name), {
+      const outFile = new File([blob], fixedOutputName(targetFile.name), {
         type: 'application/octet-stream'
       });
 
@@ -478,42 +596,47 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
   const schemas: Record<string, JsonSchemaProperty> = {
     getState: { type: 'object', properties: {} },
     loadDemo: { type: 'object', properties: {} },
+    loadFile: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        addToTray: { type: 'boolean' }
+      }
+    },
     loadTray: {
       type: 'object',
       properties: { name: { type: 'string' } }
     },
-    setConfig: {
-      type: 'object',
-      properties: {
-        style: { type: 'string', enum: FIX_SKY_STYLES },
-        shellSplatCount: { type: 'integer', minimum: 64, maximum: 120000 },
-        skirtElevationDeg: { type: 'number', minimum: -60, maximum: 0 },
-        radiusMultiplier: { type: 'number', minimum: 1.5, maximum: 50 },
-        horizonPitchDeg: { type: 'number', minimum: -45, maximum: 45 },
-        hazeStrength: { type: 'number', minimum: 0, maximum: 1 },
-        warmth: { type: 'number', minimum: -1, maximum: 1 },
-        cloudSoftness: { type: 'number', minimum: 0, maximum: 1 },
-        pruneSkyFloaters: { type: 'boolean' },
-        pruneDistanceMultiplier: { type: 'number', minimum: 0.5, maximum: 5 },
-        pruneSensitivity: { type: 'number', minimum: 0, maximum: 1 },
-        upVector: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 }
-      }
-    },
+    setConfig: FIX_SKY_CONFIG_V1_SCHEMA,
     setViewMode: {
       type: 'object',
       properties: { mode: { type: 'string', enum: ['before', 'after'] } },
       required: ['mode']
     },
+    setCameraPreset: {
+      type: 'object',
+      properties: { preset: { type: 'string', enum: SKY_CAMERA_PRESETS } },
+      required: ['preset']
+    },
+    resetCamera: { type: 'object', properties: {} },
     analyze: { type: 'object', properties: {} },
     bakeToTray: { type: 'object', properties: {} },
     downloadFixedPly: { type: 'object', properties: {} }
   };
 
+  function findTrayPly(nameFilter: string | null): File {
+    const match = host
+      .getTrayFiles()
+      .find(f => /\.ply$/i.test(f.name) && (!nameFilter || f.name.toLowerCase().includes(nameFilter)));
+    if (!match) throw new Error('No .ply file in Tray');
+    return match;
+  }
+
   const registry = createCommandRegistry('sky', [
     {
       name: 'getState',
       title: 'Get Fix Sky State',
-      description: 'Return active config, analysis summary, view mode, and last bake summary.',
+      description: 'Return active config, analysis summary, view mode, camera preset, and last bake summary.',
       readOnly: true,
       agent: true,
       inputSchema: schemas.getState,
@@ -521,6 +644,7 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
         structuredClone({
           sourceName: currentFile?.name ?? null,
           viewMode,
+          cameraPreset: currentCameraPreset,
           config: currentConfig,
           analysis: currentCtx?.analysis ?? null,
           lastSummary
@@ -535,6 +659,24 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
       run: async () => (await loadDemo()).analysis
     },
     {
+      name: 'loadFile',
+      title: 'Load .PLY File',
+      description: 'Load a .ply File (from file picker/drop) or by name from the shared File Tray.',
+      agent: true,
+      inputSchema: schemas.loadFile,
+      run: async args => {
+        if (args?.file instanceof File) {
+          if (!/\.ply$/i.test(args.file.name)) {
+            throw new Error('Select or drop a binary .ply file');
+          }
+          if (args.addToTray !== false) host.addTrayFile(args.file);
+          return (await loadPlyFile(args.file)).analysis;
+        }
+        const nameFilter = typeof args?.name === 'string' ? args.name.toLowerCase() : null;
+        return (await loadPlyFile(findTrayPly(nameFilter))).analysis;
+      }
+    },
+    {
       name: 'loadTray',
       title: 'Load .PLY from File Tray',
       description: 'Load the first matching .ply file from the shared File Tray.',
@@ -542,11 +684,7 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
       inputSchema: schemas.loadTray,
       run: async args => {
         const nameFilter = typeof args?.name === 'string' ? args.name.toLowerCase() : null;
-        const match = host
-          .getTrayFiles()
-          .find(f => /\.ply$/i.test(f.name) && (!nameFilter || f.name.toLowerCase().includes(nameFilter)));
-        if (!match) throw new Error('No .ply file in Tray');
-        return (await loadPlyFile(match)).analysis;
+        return (await loadPlyFile(findTrayPly(nameFilter))).analysis;
       }
     },
     {
@@ -558,7 +696,9 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
       run: async args => {
         const prevUp = currentConfig.upVector;
         currentConfig = normalizeFixSkyConfig({ ...currentConfig, ...(args as Partial<FixSkyConfigV1>) });
+        invalidateAnalysisContext();
         syncControlsFromConfig();
+        if (!currentFile) return null;
         const upChanged =
           prevUp?.[0] !== currentConfig.upVector?.[0] ||
           prevUp?.[1] !== currentConfig.upVector?.[1] ||
@@ -580,6 +720,28 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
         updateVisibilityAndHud();
         return { viewMode };
       }
+    },
+    {
+      name: 'setCameraPreset',
+      title: 'Set Camera Preset',
+      description: 'Move preview camera to a named preset (horizon, sky, or overview).',
+      agent: true,
+      inputSchema: schemas.setCameraPreset,
+      run: args => {
+        const raw = typeof args?.preset === 'string' ? args.preset : 'horizon';
+        const preset: SkyCameraPreset = SKY_CAMERA_PRESETS.includes(raw as SkyCameraPreset)
+          ? (raw as SkyCameraPreset)
+          : 'horizon';
+        return applyCameraPreset(preset);
+      }
+    },
+    {
+      name: 'resetCamera',
+      title: 'Reset Camera',
+      description: 'Reset preview camera to the default horizon framing.',
+      agent: true,
+      inputSchema: schemas.resetCamera,
+      run: () => applyCameraPreset('horizon')
     },
     {
       name: 'analyze',
@@ -614,12 +776,17 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
     void registry.run(name, args).catch(setError);
   }
 
-  // UI event bindings
+  // UI event bindings — all actions route through ToolCommandRegistry
   get('[data-sky-panel]').addEventListener('click', e => {
     const target = e.target as HTMLElement;
     const viewBtn = target.closest<HTMLButtonElement>('[data-view]');
     if (viewBtn) {
       invoke('setViewMode', { mode: viewBtn.dataset.view });
+      return;
+    }
+    const camBtn = target.closest<HTMLButtonElement>('[data-cam]');
+    if (camBtn) {
+      invoke('setCameraPreset', { preset: camBtn.dataset.cam });
       return;
     }
     const actionBtn = target.closest<HTMLButtonElement>('[data-action]');
@@ -660,11 +827,10 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
     const f = fileInput.files?.[0];
     fileInput.value = '';
     if (!f) return;
-    host.addTrayFile(f);
-    void loadPlyFile(f).catch(setError);
+    invoke('loadFile', { file: f, addToTray: true });
   });
 
-  // Drag-and-drop directly onto viewport
+  // Drag-and-drop directly onto viewport — routed through ToolCommandRegistry
   const onDragOver = (e: DragEvent) => {
     e.preventDefault();
     viewEl.classList.add('drag-over');
@@ -680,8 +846,7 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
       setError('Drop a binary .ply file');
       return;
     }
-    host.addTrayFile(ply);
-    void loadPlyFile(ply).catch(setError);
+    invoke('loadFile', { file: ply, addToTray: true });
   };
   viewEl.addEventListener('dragover', onDragOver);
   viewEl.addEventListener('dragleave', onDragLeave);
@@ -691,9 +856,9 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
   syncControlsFromConfig();
   const initialTrayPly = host.getTrayFiles().find(f => /\.ply$/i.test(f.name));
   if (initialTrayPly) {
-    void loadPlyFile(initialTrayPly).catch(setError);
+    invoke('loadTray', { name: initialTrayPly.name });
   } else {
-    void loadDemo().catch(setError);
+    invoke('loadDemo');
   }
 
   return () => {

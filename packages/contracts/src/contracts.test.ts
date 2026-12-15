@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_FIX_SKY_CONFIG_V1,
+  FIX_SKY_CONFIG_V1_SCHEMA,
+  FIX_SKY_MAX_RADIUS,
   createAlignmentSession,
   createCommandRegistry,
+  fixSkyConfigsEqual,
   migrateAlignmentSessionV1,
   normalizeFixSkyConfig,
   serializeAlignmentSession,
@@ -191,10 +194,20 @@ describe('@splat-tools/contracts — FixSkyConfigV1', () => {
     const valid = validateFixSkyConfig(DEFAULT_FIX_SKY_CONFIG_V1);
     expect(valid.ok).toBe(true);
 
-    const normalized = normalizeFixSkyConfig({ style: 'clear-blue', upVector: [0, 2, 0] });
+    const normalized = normalizeFixSkyConfig({ style: 'clear-blue', upVector: [0, 2, 0], minRadius: 250 });
     expect(normalized.style).toBe('clear-blue');
     expect(normalized.upVector).toEqual([0, 1, 0]);
     expect(normalized.pruneSkyFloaters).toBe(false);
+    expect(normalized.minRadius).toBe(250);
+    expect(normalizeFixSkyConfig({ minRadius: -50 }).minRadius).toBe(0);
+    expect(normalizeFixSkyConfig({ minRadius: 99999 }).minRadius).toBe(FIX_SKY_MAX_RADIUS);
+    expect(FIX_SKY_CONFIG_V1_SCHEMA.properties?.minRadius).toEqual({
+      type: 'number',
+      minimum: 0,
+      maximum: FIX_SKY_MAX_RADIUS
+    });
+    expect(fixSkyConfigsEqual(normalized, normalizeFixSkyConfig({ style: 'clear-blue', upVector: [0, 1, 0], minRadius: 250 }))).toBe(true);
+    expect(fixSkyConfigsEqual(normalized, normalizeFixSkyConfig({ style: 'clear-blue', upVector: [0, 1, 0], minRadius: 300 }))).toBe(false);
   });
 
   it('rejects out-of-range FixSkyConfigV1 fields', () => {
@@ -203,7 +216,8 @@ describe('@splat-tools/contracts — FixSkyConfigV1', () => {
       style: 'neon',
       shellSplatCount: 10,
       pruneSensitivity: 2.5,
-      upVector: [0, 0, 0]
+      upVector: [0, 0, 0],
+      minRadius: -10
     });
     expect(bad.ok).toBe(false);
     if (!bad.ok) {
@@ -211,6 +225,13 @@ describe('@splat-tools/contracts — FixSkyConfigV1', () => {
       expect(bad.errors.some(e => e.includes('shellSplatCount'))).toBe(true);
       expect(bad.errors.some(e => e.includes('pruneSensitivity'))).toBe(true);
       expect(bad.errors.some(e => e.includes('upVector'))).toBe(true);
+      expect(bad.errors.some(e => e.includes('minRadius'))).toBe(true);
     }
+
+    const tooLargeMinRadius = validateFixSkyConfig({
+      ...DEFAULT_FIX_SKY_CONFIG_V1,
+      minRadius: FIX_SKY_MAX_RADIUS + 1
+    });
+    expect(tooLargeMinRadius.ok).toBe(false);
   });
 });

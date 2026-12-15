@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { FixSkyConfigV1, FixSkyResultSummary, Vec3 } from '@splat-tools/contracts';
 import {
   FIX_SKY_MAX_RADIUS,
@@ -11,9 +11,11 @@ import {
   byteSourceFromUint8Array,
   evaluateSkyShellSplat,
   parsePlyHeaderFromBytes,
+  parsePriorFixSkyShellComment,
   quaternionFromPlusZToNormal,
   quaternionToMat3,
   mulMat3Vec3,
+  sampleFixSkyPreviewSplats,
   streamFixSkyPlyChunks,
   validateFixSkyPlyHeader,
   type SyntheticSplatPoint
@@ -458,5 +460,211 @@ describe('@splat-tools/io — Fix Sky schemas, byte-exact retention, pruning saf
     });
     const dc0 = (sample.rgb[0] - 0.5) / SH_C0;
     expect(0.5 + SH_C0 * dc0).toBeCloseTo(sample.rgb[0], 6);
+  });
+
+  it('[P0] fails loudly when passing a stale 170-vertex SH0 analysis context to a 340-vertex SH3 file or mismatched config', async () => {
+    const sh0Ply = buildFixturePly(0); // 170 vertices SH0
+    const sh0Header = parsePlyHeaderFromBytes(sh0Ply);
+    expect(sh0Header.vertexCount).toBe(170);
+
+    // Build a 340-vertex SH3 PLY by duplicating the fixture vertices
+    const pts340: SyntheticSplatPoint[] = [...goldenFixture.vertices, ...goldenFixture.vertices].map((v, idx) => ({
+      position: v.position as Vec3,
+      rgb: v.rgb as [number, number, number],
+      opacity: v.opacity,
+      scale: v.logScale as Vec3,
+      rot: v.rotWxyz as [number, number, number, number],
+      shRest: Array.from({ length: 45 }, (_, k) => Math.sin(idx * 0.5 + k * 0.2) * 0.1)
+    }));
+    const sh3Ply = buildBinaryPly(pts340, 3);
+    const sh3Header = parsePlyHeaderFromBytes(sh3Ply);
+    expect(sh3Header.vertexCount).toBe(340);
+    expect(sh3Header.shDegree).toBe(3);
+
+    const cfg: Partial<FixSkyConfigV1> = { shellSplatCount: 128, pruneSkyFloaters: false };
+    const staleSh0Ctx = await analyzeFixSky(byteSourceFromUint8Array(sh0Ply), cfg);
+
+    // 1. bakeFixSkyBlob must reject stale SH0 context against 340-vertex SH3 blob
+    await expect(
+      bakeFixSkyBlob(new Blob([sh3Ply as BlobPart]), cfg, { analysisContext: staleSh0Ctx })
+    ).rejects.toThrow(/analysis context mismatch/i);
+
+    // 2. streamFixSkyPlyChunks must reject stale SH0 context against 340-vertex SH3 source
+    await expect(
+      (async () => {
+        for await (const _chunk of streamFixSkyPlyChunks(byteSourceFromUint8Array(sh3Ply), cfg, {
+          analysisContext: staleSh0Ctx
+        })) {
+          // should throw before yielding corrupted bytes
+        }
+      })()
+    ).rejects.toThrow(/analysis context mismatch/i);
+
+    // 3. sampleFixSkyPreviewSplats must reject stale SH0 context against 340-vertex SH3 source
+    await expect(
+      sampleFixSkyPreviewSplats(byteSourceFromUint8Array(sh3Ply), staleSh0Ctx)
+    ).rejects.toThrow(/analysis context mismatch/i);
+
+    // 4. Config mismatch on the SAME source must also reject loudly
+    await expect(
+      bakeFixSkyBlob(
+        new Blob([sh0Ply as BlobPart]),
+        { ...cfg, pruneSkyFloaters: true },
+        { analysisContext: staleSh0Ctx }
+      )
+    ).rejects.toThrow(/config does not match/i);
+
+    // 5. Same-size, same-header, modified payload bytes must reject loudly via sourceToken
+    const mutatedSh0 = new Uint8Array(sh0Ply);
+    mutatedSh0[sh0Header.headerByteLength] ^= 0xff;
+    await expect(
+      bakeFixSkyBlob(new Blob([mutatedSh0 as BlobPart]), cfg, { analysisContext: staleSh0Ctx })
+    ).rejects.toThrow(/payload does not match/i);
+  });
+
+  it('[P0] pruned bakeFixSkyBlob emits zero-copy coalesced Blob.slice runs with byte-exact surviving vertices', async () => {
+    // Reorder golden fixture so the 2 pruned floaters sit in the MIDDLE (indices 50 and 120)
+    // creating 3 surviving contiguous runs across chunkVertices=32 boundaries: [0..50), [51..120), [121..170)
+    const scenePts: SyntheticSplatPoint[] = goldenFixture.vertices.slice(0, 168).map(v => ({
+      position: v.position as Vec3,
+      rgb: v.rgb as [number, number, number],
+      opacity: v.opacity,
+      scale: v.logScale as Vec3,
+      rot: v.rotWxyz as [number, number, number, number]
+    }));
+    const floaters: SyntheticSplatPoint[] = goldenFixture.vertices.slice(168, 170).map(v => ({
+      position: v.position as Vec3,
+      rgb: v.rgb as [number, number, number],
+      opacity: v.opacity,
+      scale: v.logScale as Vec3,
+      rot: v.rotWxyz as [number, number, number, number]
+    }));
+    const reordered: SyntheticSplatPoint[] = [
+      ...scenePts.slice(0, 50),
+      floaters[0],
+      ...scenePts.slice(50, 119),
+      floaters[1],
+      ...scenePts.slice(119)
+    ];
+    expect(reordered.length).toBe(170);
+
+    const plyBytes = buildBinaryPly(reordered, 0);
+    const inHeader = parsePlyHeaderFromBytes(plyBytes);
+    const stride = inHeader.vertexStride;
+    const bodyOffset = inHeader.headerByteLength;
+    const cfg: Partial<FixSkyConfigV1> = {
+      shellSplatCount: 128,
+      pruneSkyFloaters: true,
+      pruneSensitivity: 0.5
+    };
+
+    const ctx = await analyzeFixSky(byteSourceFromUint8Array(plyBytes), cfg, { chunkVertices: 32 });
+    expect(ctx.analysis.prunedCandidateCount).toBe(2);
+
+    const sourceBlob = new Blob([plyBytes as BlobPart]);
+    const sliceSpy = vi.spyOn(sourceBlob, 'slice');
+
+    const { blob, summary } = await bakeFixSkyBlob(sourceBlob, cfg, {
+      analysisContext: ctx,
+      chunkVertices: 32
+    });
+
+    expect(summary.reusedSourceSlices).toBe(true);
+    expect(summary.prunedVertexCount).toBe(2);
+    expect(summary.retainedParentVertexCount).toBe(168);
+    expect(summary.outputVertexCount).toBe(168 + 128);
+
+    // Verify coalesced zero-copy Blob.slice calls spanned multiple 32-vertex chunks:
+    // Run 1: [0, 50), Run 2: [51, 120), Run 3: [121, 170)
+    const sliceArgs = sliceSpy.mock.calls.map(([s, e]) => [s, e]);
+    expect(sliceArgs).toContainEqual([bodyOffset + 0 * stride, bodyOffset + 50 * stride]);
+    expect(sliceArgs).toContainEqual([bodyOffset + 51 * stride, bodyOffset + 120 * stride]);
+    expect(sliceArgs).toContainEqual([bodyOffset + 121 * stride, bodyOffset + 170 * stride]);
+
+    // Verify byte-for-byte parity with streamFixSkyPlyChunks
+    const streamed = await runStreamToBytes(plyBytes, cfg, 32);
+    const bakedBytes = new Uint8Array(await blob.arrayBuffer());
+    expect(bytesEqual(bakedBytes, streamed.bytes)).toBe(true);
+
+    // Verify every surviving row matches the original source bytes verbatim
+    const outHeader = parsePlyHeaderFromBytes(bakedBytes);
+    const expectedRun1 = plyBytes.subarray(bodyOffset, bodyOffset + 50 * stride);
+    const expectedRun2 = plyBytes.subarray(bodyOffset + 51 * stride, bodyOffset + 120 * stride);
+    const expectedRun3 = plyBytes.subarray(bodyOffset + 121 * stride, bodyOffset + 170 * stride);
+    expect(bytesEqual(bakedBytes.subarray(outHeader.headerByteLength, outHeader.headerByteLength + 50 * stride), expectedRun1)).toBe(true);
+    expect(bytesEqual(bakedBytes.subarray(outHeader.headerByteLength + 50 * stride, outHeader.headerByteLength + 119 * stride), expectedRun2)).toBe(true);
+    expect(bytesEqual(bakedBytes.subarray(outHeader.headerByteLength + 119 * stride, outHeader.headerByteLength + 168 * stride), expectedRun3)).toBe(true);
+  });
+
+  it('[P1] baking Fix Sky twice in a row yields exact same shellRadius (68.3924...) and vertex count with zero inflation', async () => {
+    const plyBytes = buildFixturePly(0);
+    // Use default shellSplatCount=24000 where shellSigma (~1.70) < 2.0 (previously caused 68.39 -> 469.10 inflation!)
+    const cfg: Partial<FixSkyConfigV1> = {
+      shellSplatCount: 24000,
+      pruneSkyFloaters: false
+    };
+
+    // Bake #1
+    const bake1 = await bakeFixSkyBlob(new Blob([plyBytes as BlobPart]), cfg);
+    const bake1Bytes = new Uint8Array(await bake1.blob.arrayBuffer());
+    const bake1Header = parsePlyHeaderFromBytes(bake1Bytes);
+
+    expect(bake1.summary.analysis.shellRadius).toBeCloseTo(68.39242, 4);
+    expect(bake1.summary.analysis.shellSigma).toBeLessThan(2.0); // specifically exercises sigma < 2 case
+    expect(bake1.summary.outputVertexCount).toBe(170 + 24000);
+    expect(parsePriorFixSkyShellComment(bake1Header)).toEqual({ shellStart: 170, shellCount: 24000 });
+
+    // Bake #2 on Bake #1's output (with splats_fix_sky_v1 metadata comment)
+    const bake2 = await bakeFixSkyBlob(bake1.blob, cfg);
+    const bake2Bytes = new Uint8Array(await bake2.blob.arrayBuffer());
+    const bake2Header = parsePlyHeaderFromBytes(bake2Bytes);
+
+    expect(bake2.summary.analysis.shellRadius).toBeCloseTo(bake1.summary.analysis.shellRadius, 5);
+    expect(bake2.summary.analysis.shellRadius).toBeCloseTo(68.39242, 4);
+    expect(bake2.summary.outputVertexCount).toBe(bake1.summary.outputVertexCount);
+    expect(bake2.summary.retainedParentVertexCount).toBe(170);
+    expect(bake2.summary.priorShellVertexCount).toBe(24000);
+    expect(bake2.summary.reusedSourceSlices).toBe(true);
+    expect(parsePriorFixSkyShellComment(bake2Header)).toEqual({ shellStart: 170, shellCount: 24000 });
+    expect(bytesEqual(bake1Bytes, bake2Bytes)).toBe(true);
+
+    // Bake #2 on a COMMENT-STRIPPED copy of Bake #1's output (tests tightened dimensionless aspect-ratio + radial shell heuristic)
+    const strippedHeaderText = bake1Header.headerText
+      .split('\n')
+      .filter(line => !line.startsWith('comment '))
+      .join('\n');
+    const strippedHeaderBytes = new TextEncoder().encode(strippedHeaderText);
+    const bodyBytes = bake1Bytes.subarray(bake1Header.headerByteLength);
+    const commentStrippedPly = new Uint8Array(strippedHeaderBytes.byteLength + bodyBytes.byteLength);
+    commentStrippedPly.set(strippedHeaderBytes, 0);
+    commentStrippedPly.set(bodyBytes, strippedHeaderBytes.byteLength);
+    expect(parsePriorFixSkyShellComment(parsePlyHeaderFromBytes(commentStrippedPly))).toBeNull();
+
+    const bake2Stripped = await bakeFixSkyBlob(new Blob([commentStrippedPly as BlobPart]), cfg);
+    expect(bake2Stripped.summary.analysis.shellRadius).toBeCloseTo(68.39242, 4);
+    expect(bake2Stripped.summary.outputVertexCount).toBe(170 + 24000);
+    expect(bake2Stripped.summary.retainedParentVertexCount).toBe(170);
+    expect(bake2Stripped.summary.priorShellVertexCount).toBe(24000);
+    expect(bake2Stripped.summary.reusedSourceSlices).toBe(true);
+
+    // A forged splats_fix_sky_v1 comment pointing into normal scene vertices must be rejected and retain all 170 vertices
+    const origHeader = parsePlyHeaderFromBytes(plyBytes);
+    const forgedHeaderText = origHeader.headerText.replace(
+      'element vertex 170',
+      'comment splats_fix_sky_v1 shell_start=10 shell_count=160\nelement vertex 170'
+    );
+    const forgedHeaderBytes = new TextEncoder().encode(forgedHeaderText);
+    const origBody = plyBytes.subarray(origHeader.headerByteLength);
+    const forgedPly = new Uint8Array(forgedHeaderBytes.byteLength + origBody.byteLength);
+    forgedPly.set(forgedHeaderBytes, 0);
+    forgedPly.set(origBody, forgedHeaderBytes.byteLength);
+
+    const forgedBake = await bakeFixSkyBlob(new Blob([forgedPly as BlobPart]), {
+      shellSplatCount: 128,
+      pruneSkyFloaters: false
+    });
+    expect(forgedBake.summary.retainedParentVertexCount).toBe(170);
+    expect(forgedBake.summary.priorShellVertexCount).toBe(0);
+    expect(forgedBake.summary.outputVertexCount).toBe(170 + 128);
   });
 });
