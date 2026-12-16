@@ -54,6 +54,7 @@ export interface PlyHeader {
  */
 export interface ByteSource {
   readonly size: number;
+  readonly blob?: Blob;
   readSlice(start: number, end: number): Promise<Uint8Array>;
 }
 
@@ -75,6 +76,7 @@ export function byteSourceFromArrayBuffer(buffer: ArrayBuffer): ByteSource {
 export function byteSourceFromBlob(blob: Blob): ByteSource {
   return {
     size: blob.size,
+    blob,
     async readSlice(start: number, end: number): Promise<Uint8Array> {
       const slice = blob.slice(start, end);
       return new Uint8Array(await slice.arrayBuffer());
@@ -217,16 +219,26 @@ export interface PlyVertexChunk {
   readonly bytes: Uint8Array;
 }
 
+export const DEFAULT_PLY_CHUNK_VERTICES = 65_536;
+export const DEFAULT_PLY_MAX_CHUNK_BYTES = 16 * 1024 * 1024;
+
+export function resolvePlyChunkVertices(vertexStride: number, requestedVertices?: number): number {
+  if (requestedVertices !== undefined) return Math.max(1, Math.floor(requestedVertices));
+  const safeStride = Math.max(1, vertexStride);
+  const byBytes = Math.max(1, Math.floor(DEFAULT_PLY_MAX_CHUNK_BYTES / safeStride));
+  return Math.min(DEFAULT_PLY_CHUNK_VERTICES, byBytes);
+}
+
 /**
- * Streams raw vertex bytes in bounded chunks (`chunkVertices` default 65,536).
- * Peak memory stays under ~16 MB even on 5M-splat / 1.2 GB PLY files.
+ * Streams raw vertex bytes in bounded chunks (`chunkVertices` default 65,536, capped at <= 16 MiB).
+ * Peak memory stays under 16 MiB per chunk even on 5M-splat / 1.2 GB PLY files.
  */
 export async function* streamPlyVertexChunks(
   source: ByteSource,
   header: PlyHeader,
   options: { chunkVertices?: number } = {}
 ): AsyncGenerator<PlyVertexChunk> {
-  const chunkVertices = Math.max(1, options.chunkVertices ?? 65_536);
+  const chunkVertices = resolvePlyChunkVertices(header.vertexStride, options.chunkVertices);
   const stride = header.vertexStride;
   let cursor = 0;
 
@@ -542,6 +554,15 @@ export async function* streamMergedPlyChunks(
   const includeNormals =
     targetHeader.properties.includes('nx') && sourceHeader.properties.includes('nx');
   const outProps = buildCanonicalPropertyList(outputShDegree, includeNormals);
+  const outStride = outProps.length * 4;
+  const targetChunkVertices = resolvePlyChunkVertices(
+    Math.max(targetHeader.vertexStride, outStride),
+    options.chunkVertices
+  );
+  const sourceChunkVertices = resolvePlyChunkVertices(
+    Math.max(sourceHeader.vertexStride, outStride),
+    options.chunkVertices
+  );
   const totalVertices = targetHeader.vertexCount + sourceHeader.vertexCount;
   const rotateSh = options.rotateSh ?? true;
 
@@ -552,13 +573,13 @@ export async function* streamMergedPlyChunks(
   );
 
   let processed = 0;
-  for await (const chunk of streamPlyVertexChunks(target, targetHeader, { chunkVertices: options.chunkVertices })) {
+  for await (const chunk of streamPlyVertexChunks(target, targetHeader, { chunkVertices: targetChunkVertices })) {
     yield projectChunkToSchema(chunk, targetHeader, outProps, undefined, false, outputShDegree);
     processed += chunk.vertexCount;
     options.onProgress?.(processed / Math.max(1, totalVertices));
   }
 
-  for await (const chunk of streamPlyVertexChunks(source, sourceHeader, { chunkVertices: options.chunkVertices })) {
+  for await (const chunk of streamPlyVertexChunks(source, sourceHeader, { chunkVertices: sourceChunkVertices })) {
     yield projectChunkToSchema(chunk, sourceHeader, outProps, transform, rotateSh, outputShDegree);
     processed += chunk.vertexCount;
     options.onProgress?.(processed / Math.max(1, totalVertices));

@@ -33,6 +33,7 @@ export default defineConfig({
           if (id.includes('/tools/play/')) return 'tool-play';
           if (id.includes('/node_modules/nedo-web-sim/')) return 'vendor-nedo';
           if (id.includes('/node_modules/three/')) return 'vendor-three';
+          if (id.includes('/node_modules/playcanvas/')) return 'vendor-playcanvas';
           if (id.includes('/tools/merge/')) return 'tool-merge';
           if (id.includes('/tools/flight/')) return 'tool-flight';
           if (id.includes('/tools/inspect/')) return 'tool-inspect';

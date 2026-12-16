@@ -7,6 +7,7 @@
   "types": "./src/index.ts",
   "dependencies": {
     "@splat-tools/contracts": "*",
-    "@splat-tools/io": "*"
+    "@splat-tools/io": "*",
+    "playcanvas": "^2.19.7"
   }
 }

@@ -1,5 +1,5 @@
 import type { Vec3 } from '@splat-tools/contracts';
-import type { CameraPose, PickResult, SplatViewerAdapter, ViewerLayer, ViewerPin } from './adapter';
+import type { CameraPose, PickResult, ResidualWhisker, SplatViewerAdapter, ViewerLayer, ViewerPin } from './adapter';
 
 /**
  * Deterministic headless viewer adapter for unit and replay tests.
@@ -9,6 +9,8 @@ export class InMemorySplatViewer implements SplatViewerAdapter {
   readonly backend = 'in-memory' as const;
   layers: ViewerLayer[] = [];
   pins: ViewerPin[] = [];
+  whiskers: ResidualWhisker[] = [];
+  upSign: 1 | -1 = 1;
   pickMode = false;
   disposed = false;
   private pose: CameraPose = { p: [0, 3, 6], t: [0, 0, 0], fov: 60 };
@@ -22,6 +24,16 @@ export class InMemorySplatViewer implements SplatViewerAdapter {
   setPins(pins: readonly ViewerPin[]): void {
     this.assertAlive();
     this.pins = [...pins];
+  }
+
+  setWhiskers(whiskers: readonly ResidualWhisker[]): void {
+    this.assertAlive();
+    this.whiskers = [...whiskers];
+  }
+
+  setUpSign(upSign: 1 | -1): void {
+    this.assertAlive();
+    this.upSign = upSign;
   }
 
   setPose(pose: CameraPose): void {

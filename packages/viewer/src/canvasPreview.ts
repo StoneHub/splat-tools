@@ -1,6 +1,6 @@
 import type { Vec3 } from '@splat-tools/contracts';
 import { applySim3 } from '@splat-tools/io';
-import type { CameraPose, PickResult, SplatViewerAdapter, ViewerLayer, ViewerPin } from './adapter';
+import type { CameraPose, PickResult, ResidualWhisker, SplatViewerAdapter, ViewerLayer, ViewerPin } from './adapter';
 
 /**
  * Lightweight 3D orbitable software-projected Canvas2D preview adapter.
@@ -13,8 +13,11 @@ export class CanvasPreviewViewer implements SplatViewerAdapter {
   private canvas: HTMLCanvasElement;
   private layers: ViewerLayer[] = [];
   private pins: ViewerPin[] = [];
+  private whiskers: ResidualWhisker[] = [];
+  private upSign: 1 | -1 = 1;
   private pickMode = false;
   private pickHandlers = new Set<(result: PickResult) => void>();
+  private poseHandlers = new Set<(pose: CameraPose) => void>();
   private yaw = 0.6;
   private pitch = 0.45;
   private distance = 8;
@@ -47,9 +50,10 @@ export class CanvasPreviewViewer implements SplatViewerAdapter {
       if (Math.hypot(dx, dy) > 3) this.dragMoved = true;
       this.lastX = e.clientX;
       this.lastY = e.clientY;
-      this.yaw -= dx * 0.008;
-      this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch + dy * 0.008));
+      this.yaw -= dx * 0.008 * this.upSign;
+      this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch + dy * 0.008 * this.upSign));
       this.render();
+      this.emitPose();
     };
     const onPointerUp = (e: PointerEvent) => {
       if (!this.dragging) return;
@@ -65,6 +69,7 @@ export class CanvasPreviewViewer implements SplatViewerAdapter {
       e.preventDefault();
       this.distance = Math.max(0.5, Math.min(200, this.distance * Math.exp(e.deltaY * 0.0012)));
       this.render();
+      this.emitPose();
     };
 
     this.canvas.addEventListener('pointerdown', onPointerDown);
@@ -103,6 +108,27 @@ export class CanvasPreviewViewer implements SplatViewerAdapter {
   setPins(pins: readonly ViewerPin[]): void {
     this.pins = [...pins];
     this.render();
+  }
+
+  setWhiskers(whiskers: readonly ResidualWhisker[]): void {
+    this.whiskers = [...whiskers];
+    this.render();
+  }
+
+  setUpSign(upSign: 1 | -1): void {
+    this.upSign = upSign;
+    this.render();
+  }
+
+  onPoseChange(handler: (pose: CameraPose) => void): () => void {
+    this.poseHandlers.add(handler);
+    return () => this.poseHandlers.delete(handler);
+  }
+
+  private emitPose(): void {
+    if (this.poseHandlers.size === 0) return;
+    const pose = this.getPose();
+    for (const handler of this.poseHandlers) handler(pose);
   }
 
   setPose(pose: CameraPose): void {
@@ -243,6 +269,18 @@ export class CanvasPreviewViewer implements SplatViewerAdapter {
       ctx.fillRect(item.x - size * 0.5, item.y - size * 0.5, size, size);
     }
 
+    for (const w of this.whiskers) {
+      const a = project(w.from);
+      const b = project(w.to);
+      if (!a || !b) continue;
+      ctx.strokeStyle = w.outlier ? '#ff4d4f' : '#a3e635';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+
     // Pins
     ctx.font = '700 12px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'center';
@@ -268,5 +306,6 @@ export class CanvasPreviewViewer implements SplatViewerAdapter {
     this.cleanupFns.forEach(fn => fn());
     this.cleanupFns = [];
     this.pickHandlers.clear();
+    this.poseHandlers.clear();
   }
 }

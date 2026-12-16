@@ -1,5 +1,6 @@
 import {
   createCommandRegistry,
+  type AlignmentMode,
   type ToolCommand,
   type ToolCommandRegistry,
   type Vec3
@@ -14,11 +15,30 @@ const VEC3_SCHEMA = {
   items: { type: 'number' as const }
 };
 
+export interface MergeViewerInfo {
+  primaryBackend: 'in-memory' | 'canvas-2d' | 'playcanvas' | 'loading';
+  sourceBackend: 'in-memory' | 'canvas-2d' | 'playcanvas' | 'loading';
+  activeWebGLContexts: number;
+  overlayTint: boolean;
+  sourceOpacity: number;
+  upSign: 1 | -1;
+}
+
+export interface MergeCommandHooks {
+  getViewerInfo?: () => MergeViewerInfo;
+  setOverlayStyle?: (style: { tint?: boolean; sourceOpacity?: number }) => MergeViewerInfo;
+  frameScene?: (viewport?: 'primary' | 'source' | 'all') => void;
+  setUpSign?: (upSign: 1 | -1) => MergeViewerInfo;
+}
+
 /**
  * Uniform human + Agent + WebMCP command layer for `/merge` v2,
  * mirroring `splat-flight/studio/commands.mjs`.
  */
-export function createMergeCommandRegistry(controller: MergeController): ToolCommandRegistry {
+export function createMergeCommandRegistry(
+  controller: MergeController,
+  hooks: MergeCommandHooks = {}
+): ToolCommandRegistry {
   const commands: ToolCommand[] = [
     {
       name: 'get_state',
@@ -30,8 +50,25 @@ export function createMergeCommandRegistry(controller: MergeController): ToolCom
       run: () => controller.getSnapshot()
     },
     {
+      name: 'get_viewer_info',
+      title: 'Read WebGL viewer status',
+      description: 'Return active viewer backends, WebGL context count, overlay tint/opacity, and camera up sign.',
+      readOnly: true,
+      agent: true,
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      run: () =>
+        hooks.getViewerInfo?.() ?? {
+          primaryBackend: 'in-memory',
+          sourceBackend: 'in-memory',
+          activeWebGLContexts: 0,
+          overlayTint: true,
+          sourceOpacity: 0.85,
+          upSign: 1
+        }
+    },
+    {
       name: 'load_synthetic',
-      title: 'Load synthetic test pair',
+      title: 'Load synthetic overlap pair',
       description: 'Load the deterministic 4-tower synthetic Target & Source PLY pair.',
       agent: true,
       inputSchema: {
@@ -49,6 +86,25 @@ export function createMergeCommandRegistry(controller: MergeController): ToolCom
         })
     },
     {
+      name: 'load_synthetic_stitch',
+      title: 'Load synthetic stitch pair',
+      description: 'Load the non-overlapping adjacent-road synthetic stitch PLY pair with seam/direction/plane landmarks.',
+      agent: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          populateLandmarks: { type: 'boolean', description: 'Pre-fill ground-truth A-D stitch landmarks' },
+          shDegree: { type: 'integer', enum: [0, 1, 2, 3], description: 'Synthetic SH degree (default 1)' }
+        },
+        additionalProperties: false
+      },
+      run: args =>
+        controller.loadSyntheticStitch({
+          populateLandmarks: Boolean(args?.populateLandmarks),
+          shDegree: (args?.shDegree as ShDegree | undefined) ?? 1
+        })
+    },
+    {
       name: 'set_view_mode',
       title: 'Switch Pick / Overlay view',
       description: 'Switch between dual-view landmark picking ("pick") and merged preview ("overlay").',
@@ -60,6 +116,61 @@ export function createMergeCommandRegistry(controller: MergeController): ToolCom
         additionalProperties: false
       },
       run: args => controller.setViewMode(args?.mode as MergeViewMode)
+    },
+    {
+      name: 'set_alignment_mode',
+      title: 'Switch Overlap / Stitch mode',
+      description: 'Switch between shared-surface "overlap" and adjacent-seam "stitch" alignment modes.',
+      agent: true,
+      inputSchema: {
+        type: 'object',
+        properties: { mode: { type: 'string', enum: ['overlap', 'stitch'] } },
+        required: ['mode'],
+        additionalProperties: false
+      },
+      run: args => controller.setAlignmentMode(args?.mode as AlignmentMode)
+    },
+    {
+      name: 'set_overlay_style',
+      title: 'Configure overlay tint and opacity',
+      description: 'Toggle Cyan/Magenta diagnostic tint and set Source opacity in Overlay preview.',
+      agent: true,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tint: { type: 'boolean' },
+          sourceOpacity: { type: 'number', minimum: 0.1, maximum: 1 }
+        },
+        additionalProperties: false
+      },
+      run: args =>
+        hooks.setOverlayStyle?.({
+          tint: typeof args?.tint === 'boolean' ? args.tint : undefined,
+          sourceOpacity: typeof args?.sourceOpacity === 'number' ? args.sourceOpacity : undefined
+        }) ?? {
+          primaryBackend: 'in-memory',
+          sourceBackend: 'in-memory',
+          activeWebGLContexts: 0,
+          overlayTint: typeof args?.tint === 'boolean' ? args.tint : true,
+          sourceOpacity: typeof args?.sourceOpacity === 'number' ? args.sourceOpacity : 0.85,
+          upSign: 1
+        }
+    },
+    {
+      name: 'frame_scene',
+      title: 'Frame viewport camera',
+      description: 'Reframe primary, source, or all 3D viewports to fit loaded splats.',
+      agent: true,
+      inputSchema: {
+        type: 'object',
+        properties: { viewport: { type: 'string', enum: ['primary', 'source', 'all'] } },
+        additionalProperties: false
+      },
+      run: args => {
+        const vp = (args?.viewport as 'primary' | 'source' | 'all' | undefined) ?? 'all';
+        hooks.frameScene?.(vp);
+        return { framed: vp };
+      }
     },
     {
       name: 'set_landmark',
@@ -99,6 +210,19 @@ export function createMergeCommandRegistry(controller: MergeController): ToolCom
       agent: true,
       inputSchema: { type: 'object', properties: { label: { type: 'string' } }, additionalProperties: false },
       run: args => controller.addPair(undefined, typeof args?.label === 'string' ? args.label : undefined)
+    },
+    {
+      name: 'remove_landmark',
+      title: 'Remove a landmark pair',
+      description: 'Delete a landmark pair by ID.',
+      agent: true,
+      inputSchema: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+        additionalProperties: false
+      },
+      run: args => controller.removePair(String(args?.id))
     },
     {
       name: 'refine_icp',

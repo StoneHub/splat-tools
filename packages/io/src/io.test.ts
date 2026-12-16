@@ -7,6 +7,9 @@ import {
   collectMergedPlyBytes,
   composeSim3,
   createSyntheticAlignmentPair,
+  createSyntheticStitchPair,
+  DEFAULT_PLY_CHUNK_VERTICES,
+  DEFAULT_PLY_MAX_CHUNK_BYTES,
   evalShBand1,
   evalShBand2,
   evalShBand3,
@@ -20,9 +23,11 @@ import {
   quaternionToMat3,
   readPlyHeader,
   refineSim3Icp,
+  resolvePlyChunkVertices,
   rotateShRestInPlace,
   samplePlyCloud,
   solveSim3,
+  streamMergedPlyChunks,
   streamPlyVertexChunks,
   subVec3,
   type Mat3,
@@ -50,6 +55,25 @@ describe('@splat-tools/io — Sim3 & ICP', () => {
     const id = composeSim3(solved.transform, invertSim3(solved.transform));
     const p: Vec3 = [1.5, -2.3, 4.1];
     expect(normVec3(subVec3(applySim3(id, p), p))).toBeLessThan(1e-10);
+  });
+
+  it('recovers known Sim3 transform on non-overlapping synthetic stitch pair with RMSE < 1e-6', () => {
+    const stitch = createSyntheticStitchPair(1);
+    expect(stitch.landmarks.map(l => l.kind)).toEqual(['join', 'direction', 'plane', 'plane']);
+    expect(parsePlyHeaderFromBytes(stitch.targetBytes).vertexCount).toBeGreaterThan(80);
+    expect(parsePlyHeaderFromBytes(stitch.sourceBytes).vertexCount).toBeGreaterThan(80);
+
+    const solved = solveSim3(
+      stitch.landmarks.map(l => l.source),
+      stitch.landmarks.map(l => l.target)
+    );
+    expect(solved.ok).toBe(true);
+    if (!solved.ok) return;
+    expect(solved.rmse).toBeLessThan(1e-6);
+    expect(solved.transform.scale).toBeCloseTo(stitch.knownSourceToTarget.scale, 6);
+    for (const lm of stitch.landmarks) {
+      expect(normVec3(subVec3(applySim3(solved.transform, lm.source), lm.target))).toBeLessThan(1e-6);
+    }
   });
 
   it('rejects collinear landmarks and detects mirrored configurations', () => {
@@ -216,6 +240,77 @@ describe('@splat-tools/io — Streaming PLY & SOG', () => {
     expect(view.getFloat32(row2, true)).toBeCloseTo(10, 5);
     expect(view.getFloat32(row2 + 4, true)).toBeCloseTo(0, 5);
     expect(view.getFloat32(row2 + 8, true)).toBeCloseTo(0, 5);
+  });
+
+  it('caps default PLY streaming chunks at <= 16 MiB and rotates SH3 f_rest_* via Wigner-D on exported bytes', async () => {
+    // 65,536 * 248 bytes (SH3 + normals) = 15.50 MiB <= 16 MiB; wider strides clamp below 16 MiB
+    expect(resolvePlyChunkVertices(56) * 56).toBeLessThanOrEqual(DEFAULT_PLY_MAX_CHUNK_BYTES);
+    expect(resolvePlyChunkVertices(248)).toBe(DEFAULT_PLY_CHUNK_VERTICES);
+    expect(resolvePlyChunkVertices(248) * 248).toBeLessThanOrEqual(DEFAULT_PLY_MAX_CHUNK_BYTES);
+    expect(resolvePlyChunkVertices(512) * 512).toBeLessThanOrEqual(DEFAULT_PLY_MAX_CHUNK_BYTES);
+
+    const fixture = createSyntheticAlignmentPair(3);
+    const targetSrc = byteSourceFromUint8Array(fixture.targetBytes);
+    const sourceSrc = byteSourceFromUint8Array(fixture.sourceBytes);
+
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of streamMergedPlyChunks(targetSrc, sourceSrc, fixture.knownSourceToTarget, {
+      chunkVertices: 64
+    })) {
+      chunks.push(chunk);
+    }
+    expect(chunks.length).toBeGreaterThan(4);
+
+    const totalBytes = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+
+    const header = parsePlyHeaderFromBytes(merged);
+    const targetHeader = parsePlyHeaderFromBytes(fixture.targetBytes);
+    const sourceHeader = parsePlyHeaderFromBytes(fixture.sourceBytes);
+    expect(header.shDegree).toBe(3);
+    expect(header.vertexCount).toBe(targetHeader.vertexCount + sourceHeader.vertexCount);
+
+    // Compare original source vertex 0 SH3 evaluation against rotated output SH3 evaluation
+    const srcView = new DataView(fixture.sourceBytes.buffer, fixture.sourceBytes.byteOffset, fixture.sourceBytes.byteLength);
+    const outView = new DataView(merged.buffer, merged.byteOffset, merged.byteLength);
+    const srcRest0 = sourceHeader.vertexProperties.find(p => p.name === 'f_rest_0')!.byteOffset;
+    const outRest0 = header.vertexProperties.find(p => p.name === 'f_rest_0')!.byteOffset;
+    const outScale0 = header.vertexProperties.find(p => p.name === 'scale_0')!.byteOffset;
+    const srcScale0 = sourceHeader.vertexProperties.find(p => p.name === 'scale_0')!.byteOffset;
+
+    const srcRow = sourceHeader.headerByteLength;
+    const outRow = header.headerByteLength + targetHeader.vertexCount * header.vertexStride;
+
+    expect(outView.getFloat32(outRow + outScale0, true)).toBeCloseTo(
+      srcView.getFloat32(srcRow + srcScale0, true) + Math.log(fixture.knownSourceToTarget.scale),
+      5
+    );
+
+    const origRest = Array.from({ length: 45 }, (_, i) => srcView.getFloat32(srcRow + srcRest0 + i * 4, true));
+    const rotRest = Array.from({ length: 45 }, (_, i) => outView.getFloat32(outRow + outRest0 + i * 4, true));
+    const dir: Vec3 = [0.5773502691896258, -0.5773502691896258, 0.5773502691896258];
+    const rDir = mulMat3Vec3(fixture.knownSourceToTarget.rotation, dir);
+
+    for (let ch = 0; ch < 3; ch += 1) {
+      const base = ch * 15;
+      expect(dotN(evalShBand1(rDir), rotRest.slice(base, base + 3))).toBeCloseTo(
+        dotN(evalShBand1(dir), origRest.slice(base, base + 3)),
+        4
+      );
+      expect(dotN(evalShBand2(rDir), rotRest.slice(base + 3, base + 8))).toBeCloseTo(
+        dotN(evalShBand2(dir), origRest.slice(base + 3, base + 8)),
+        4
+      );
+      expect(dotN(evalShBand3(rDir), rotRest.slice(base + 8, base + 15))).toBeCloseTo(
+        dotN(evalShBand3(dir), origRest.slice(base + 8, base + 15)),
+        4
+      );
+    }
   });
 
   it('detects SOG archive headers and parses meta.json', () => {
