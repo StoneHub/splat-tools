@@ -1,0 +1,251 @@
+.tool-merge {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.merge-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.merge-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 12px;
+  align-items: start;
+}
+
+.merge-stage {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.viewport-card {
+  border: 1px solid var(--b);
+  border-radius: 12px;
+  background: var(--solid);
+  overflow: hidden;
+  min-width: 0;
+  transition: border-color 0.15s;
+}
+
+.viewport-card.full {
+  grid-column: 1 / -1;
+}
+
+.viewport-card.armed-card {
+  border-color: var(--bh);
+  box-shadow: 0 0 0 1px #38bdf833;
+}
+
+.viewport-card.drag-over {
+  border-color: var(--ok);
+  box-shadow: 0 0 0 1px #4ade8055;
+}
+
+.viewport-card header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--b);
+  min-height: 40px;
+}
+
+.viewport-title {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.viewport-title strong {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.viewport-title .muted {
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viewport-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.viewport-actions button,
+.viewport-actions .btn-file {
+  padding: 4px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.overlay-opacity {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--mu);
+  padding: 0 4px;
+}
+
+.overlay-opacity input[type="range"] {
+  width: 72px;
+  accent-color: var(--ac);
+}
+
+.viewport-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: clamp(440px, calc(100vh - 220px), 660px);
+  background: #090d14;
+}
+
+.viewport-canvas-wrap canvas.gl-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+}
+
+.viewport-canvas-wrap canvas.hud-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.viewport-badge {
+  position: absolute;
+  left: 9px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #070b13bf;
+  border: 1px solid var(--b);
+  font: 600 10.5px var(--mo);
+  color: var(--mu);
+  pointer-events: none;
+  letter-spacing: 0.02em;
+}
+
+.viewport-badge.webgl {
+  color: var(--ac);
+  border-color: #38bdf84d;
+}
+
+.merge-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.minimap-canvas {
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--b);
+  display: block;
+}
+
+.landmark-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lm-row {
+  display: grid;
+  grid-template-columns: 16px 24px minmax(0, 1fr) minmax(0, 1fr) 54px 20px;
+  align-items: center;
+  gap: 4px;
+}
+
+.lm-row.outlier .lm-err {
+  color: var(--wn);
+}
+
+.lm-id {
+  font: 700 12px var(--mo);
+  text-align: center;
+}
+
+.lm-kind {
+  display: block;
+  font: 500 9px var(--mo);
+  color: var(--mu);
+  line-height: 1;
+}
+
+.lm-btn {
+  padding: 4px 6px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.lm-btn.armed {
+  border-color: var(--ac);
+  background: #0c4a6e;
+  color: #fff;
+}
+
+.lm-err {
+  font: 11px var(--mo);
+  color: var(--mu);
+  text-align: right;
+}
+
+.lm-del {
+  padding: 2px 4px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--mu);
+  background: transparent;
+  border-color: transparent;
+}
+
+.lm-del:hover:not(:disabled) {
+  color: var(--wn);
+  border-color: #f871714d;
+}
+
+.progress-track {
+  margin-top: 8px;
+  height: 4px;
+  background: #080c14;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.progress-bar {
+  height: 100%;
+  width: 0;
+  background: var(--ac);
+  transition: width 0.1s linear;
+}
+
+@media (max-width: 980px) {
+  .merge-grid,
+  .merge-stage {
+    grid-template-columns: 1fr;
+  }
+
+  .viewport-canvas-wrap {
+    height: 360px;
+  }
+}

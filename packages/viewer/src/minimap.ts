@@ -1,6 +1,8 @@
 import type { Bounds3, Sim3Transform, Vec2, Vec3 } from '@splat-tools/contracts';
 import { applySim3 } from '@splat-tools/io';
-import type { ViewerLayer, ViewerPin } from './adapter';
+import type { ResidualWhisker, ViewerLayer, ViewerPin } from './adapter';
+
+export type { ResidualWhisker };
 
 export interface MinimapViewport {
   width: number;
@@ -84,12 +86,6 @@ export function pickNearestPointOnMinimap(
   }
 
   return bestIdx >= 0 && bestPos ? { index: bestIdx, position: bestPos, pixelDist: Math.sqrt(bestD2) } : null;
-}
-
-export interface ResidualWhisker {
-  from: Vec3;
-  to: Vec3;
-  outlier?: boolean;
 }
 
 /**

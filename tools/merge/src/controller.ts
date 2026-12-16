@@ -14,6 +14,7 @@ import {
   applySim3,
   byteSourceFromUint8Array,
   createSyntheticAlignmentPair,
+  createSyntheticStitchPair,
   normVec3,
   refineSim3Icp,
   samplePlyCloud,
@@ -33,6 +34,7 @@ export type MergeSide = 'target' | 'source';
 export type MergeViewMode = 'pick' | 'overlay';
 
 export interface LoadedMergeSplat {
+  readonly id: string;
   readonly name: string;
   readonly byteSource: ByteSource;
   readonly cloud: SampledSplatCloud;
@@ -104,8 +106,10 @@ export interface MergeController {
   setAlignmentMode(mode: AlignmentMode): MergeSnapshot;
   loadSplat(side: MergeSide, name: string, byteSource: ByteSource): Promise<MergeSnapshot>;
   loadSynthetic(options?: { populateLandmarks?: boolean; shDegree?: ShDegree }): Promise<MergeSnapshot>;
+  loadSyntheticStitch(options?: { populateLandmarks?: boolean; shDegree?: ShDegree }): Promise<MergeSnapshot>;
   armPick(pairId: string, side: MergeSide): MergeSnapshot;
   disarmPick(): MergeSnapshot;
+  notePickMiss(side: MergeSide): MergeSnapshot;
   setLandmark(pairId: string, side: MergeSide, point: Vec3, autoAdvance?: boolean): MergeSnapshot;
   toggleLandmark(pairId: string, enabled: boolean): MergeSnapshot;
   addPair(kind?: LandmarkKind, label?: string): MergeSnapshot;
@@ -125,6 +129,7 @@ export function createMergeController(now: () => Date = () => new Date()): Merge
   let alignmentMode: AlignmentMode = 'overlap';
   let target: LoadedMergeSplat | null = null;
   let source: LoadedMergeSplat | null = null;
+  let loadSeq = 0;
   let pairs: AlignmentLandmarkPair[] = createInitialPairs('overlap');
   let activePairId = 'A';
   let activeSide: MergeSide = 'target';
@@ -132,7 +137,7 @@ export function createMergeController(now: () => Date = () => new Date()): Merge
   let coarse: Sim3Success | null = null;
   let icp: IcpRefineResult | null = null;
   let useRefined = false;
-  let status = 'Load target and source splats (or try the synthetic pair) to begin.';
+  let status = 'Load Target & Source .ply or Synthetic.';
 
   const undoStack: HistoryEntry[] = [];
   const redoStack: HistoryEntry[] = [];
@@ -175,8 +180,8 @@ export function createMergeController(now: () => Date = () => new Date()): Merge
       const needed = alignmentMode === 'stitch' ? 4 : 3;
       status =
         target && source
-          ? `${complete.length}/${needed} complete pairs. Pick matching landmarks to solve.`
-          : 'Load target and source splats (or try the synthetic pair) to begin.';
+          ? `${complete.length}/${needed} pairs complete`
+          : 'Load Target & Source .ply or Synthetic.';
       return;
     }
 
@@ -301,12 +306,12 @@ export function createMergeController(now: () => Date = () => new Date()): Merge
 
     async loadSplat(side, name, byteSource) {
       const cloud = await samplePlyCloud(byteSource, { sampleLimit: 40_000 });
-      const loaded: LoadedMergeSplat = { name, byteSource, cloud };
+      const loaded: LoadedMergeSplat = { id: `${side}-${++loadSeq}`, name, byteSource, cloud };
       if (side === 'target') target = loaded;
       else source = loaded;
       recomputeSolve();
       if (target && source && !coarse) {
-        status = `Loaded ${target.name} & ${source.name}. Click Pair A in Target, then Source.`;
+        status = `Loaded ${target.name} & ${source.name}. Pick A in Target, then Source.`;
         pickArmed = true;
         activePairId = pairs[0]?.id ?? 'A';
         activeSide = 'target';
@@ -317,21 +322,25 @@ export function createMergeController(now: () => Date = () => new Date()): Merge
     async loadSynthetic(options = {}) {
       const shDegree = options.shDegree ?? 1;
       const fixture = createSyntheticAlignmentPair(shDegree);
+      const targetBytes = byteSourceFromUint8Array(fixture.targetBytes);
+      const sourceBytes = byteSourceFromUint8Array(fixture.sourceBytes);
       target = {
+        id: `target-${++loadSeq}`,
         name: `synthetic-target-sh${shDegree}.ply`,
-        byteSource: byteSourceFromUint8Array(fixture.targetBytes),
-        cloud: await samplePlyCloud(byteSourceFromUint8Array(fixture.targetBytes))
+        byteSource: targetBytes,
+        cloud: await samplePlyCloud(targetBytes)
       };
       source = {
+        id: `source-${++loadSeq}`,
         name: `synthetic-source-sh${shDegree}.ply`,
-        byteSource: byteSourceFromUint8Array(fixture.sourceBytes),
-        cloud: await samplePlyCloud(byteSourceFromUint8Array(fixture.sourceBytes))
+        byteSource: sourceBytes,
+        cloud: await samplePlyCloud(sourceBytes)
       };
       alignmentMode = 'overlap';
       pairs = fixture.landmarks.map(lm => ({
         id: lm.id,
         label: lm.label,
-        kind: 'match' as const,
+        kind: lm.kind ?? 'match',
         target: options.populateLandmarks ? ([...lm.target] as Vec3) : undefined,
         source: options.populateLandmarks ? ([...lm.source] as Vec3) : undefined,
         enabled: true,
@@ -344,7 +353,46 @@ export function createMergeController(now: () => Date = () => new Date()): Merge
       redoStack.length = 0;
       recomputeSolve();
       if (!options.populateLandmarks) {
-        status = 'Synthetic pair loaded (4 colored towers). Pick A–D in Target & Source, or auto-fill via command.';
+        status = 'Synthetic overlap loaded · pick A–D on Target & Source.';
+      }
+      return emit();
+    },
+
+    async loadSyntheticStitch(options = {}) {
+      const shDegree = options.shDegree ?? 1;
+      const fixture = createSyntheticStitchPair(shDegree);
+      const targetBytes = byteSourceFromUint8Array(fixture.targetBytes);
+      const sourceBytes = byteSourceFromUint8Array(fixture.sourceBytes);
+      target = {
+        id: `target-${++loadSeq}`,
+        name: `synthetic-stitch-target-sh${shDegree}.ply`,
+        byteSource: targetBytes,
+        cloud: await samplePlyCloud(targetBytes)
+      };
+      source = {
+        id: `source-${++loadSeq}`,
+        name: `synthetic-stitch-source-sh${shDegree}.ply`,
+        byteSource: sourceBytes,
+        cloud: await samplePlyCloud(sourceBytes)
+      };
+      alignmentMode = 'stitch';
+      pairs = fixture.landmarks.map(lm => ({
+        id: lm.id,
+        label: lm.label,
+        kind: lm.kind ?? 'plane',
+        target: options.populateLandmarks ? ([...lm.target] as Vec3) : undefined,
+        source: options.populateLandmarks ? ([...lm.source] as Vec3) : undefined,
+        enabled: true,
+        quality: 'unset' as const
+      }));
+      activePairId = pairs[0].id;
+      activeSide = 'target';
+      pickArmed = !options.populateLandmarks;
+      undoStack.length = 0;
+      redoStack.length = 0;
+      recomputeSolve();
+      if (!options.populateLandmarks) {
+        status = 'Synthetic stitch loaded · pick seam A, direction B, planes C–D.';
       }
       return emit();
     },
@@ -354,12 +402,17 @@ export function createMergeController(now: () => Date = () => new Date()): Merge
       activeSide = side;
       pickArmed = true;
       viewMode = 'pick';
-      status = `Click ${side} splat to set landmark ${pairId}.`;
+      status = `Pick ${pairId} on ${side}.`;
       return emit();
     },
 
     disarmPick() {
       pickArmed = false;
+      return emit();
+    },
+
+    notePickMiss(side) {
+      status = `Missed ${side} splat · click directly on a splat.`;
       return emit();
     },
 
