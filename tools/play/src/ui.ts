@@ -425,6 +425,7 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
           readout: rt.perfReadout,
           gpuPassTimings: rt.gpuTimer !== null,
           gpuDrawTimings: rt.tracksGpuDraw,
+          msaaSamples: rt.renderer.samples,
           ...rt.perf.snapshot()
         }),
         resetPerf: () => rt.perf.reset(),

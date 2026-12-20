@@ -5,6 +5,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { getWebGPUDevice } from 'nedo-web-sim/three';
 import { loadSameOriginNedoWeights, type ResolvedWeightsAsset } from '../stage/nedoWeights';
 import { patchSafariAtomicCasIfNeeded } from '../stage/safariWebGpuPatch';
+import { selectAntialias } from './antialias';
 import { FramePerf, isPerfRequested } from './framePerf';
 import { GpuPassTimer, SPLAT_PASS_SLOTS, type SplatPassSlot } from './gpuPassTimer';
 
@@ -316,17 +317,19 @@ export class PlayRuntime {
             }
 
             const mobilePixelRatioCap = w >= 700 ? 1.25 : 1.5;
+            const pixelRatio = Math.min(
+              window.devicePixelRatio || 1,
+              isMobile ? mobilePixelRatioCap : 2
+            );
             candidateRenderer = new WebGPURenderer({
               canvas,
               device: acquiredDevice,
-              antialias: !isMobile,
+              antialias: selectAntialias(search, pixelRatio, isMobile),
               powerPreference: 'high-performance',
               outputBufferType: isMobile ? THREE.UnsignedByteType : THREE.HalfFloatType,
               trackTimestamp: perfRequested
             });
-            candidateRenderer.setPixelRatio(
-              Math.min(window.devicePixelRatio || 1, isMobile ? mobilePixelRatioCap : 2)
-            );
+            candidateRenderer.setPixelRatio(pixelRatio);
             candidateRenderer.setSize(w, h, false);
             candidateRenderer.toneMapping = THREE.ACESFilmicToneMapping;
             candidateRenderer.toneMappingExposure = 1.04;
