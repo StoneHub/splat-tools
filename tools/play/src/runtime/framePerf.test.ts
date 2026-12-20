@@ -94,7 +94,13 @@ describe('play timing commands', () => {
     const orbit = { enabled: false, speed: 2 };
     const registry = createPlayCommandRegistry({
       ...baseCtx,
-      getPerf: () => ({ readout, gpuPassTimings: true, gpuDrawTimings: true, ...perf.snapshot() }),
+      getPerf: () => ({
+        readout,
+        gpuPassTimings: true,
+        gpuDrawTimings: true,
+        msaaSamples: 0,
+        ...perf.snapshot()
+      }),
       resetPerf: () => perf.reset(),
       setPerfReadout: (enabled) => (readout = enabled),
       setAutoOrbit: (enabled, speed) => {

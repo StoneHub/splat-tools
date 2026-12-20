@@ -18,6 +18,7 @@ import { DEFAULT_ATELIER_LAYOUT, type GaussianSplatScene } from '../../play/src/
 import { generateAtelierSplatStage } from '../../play/src/splat/proceduralStage';
 import { parseDotSplat, parseSplatFile } from '../../play/src/splat/loaders';
 import { WebGPUSplatMesh } from '../../play/src/splat/WebGPUSplatMesh';
+import { selectAntialias } from '../../play/src/runtime/antialias';
 import { FramePerf, isPerfRequested } from '../../play/src/runtime/framePerf';
 import {
   buildFlightDocumentFromDraft,
@@ -442,13 +443,14 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
     const width = Math.max(320, stageEl.clientWidth || 720);
     const height = Math.max(320, stageEl.clientHeight || 540);
 
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
     renderer = new WebGPURenderer({
       canvas: canvas3d,
-      antialias: true,
+      antialias: selectAntialias(window.location.search, pixelRatio),
       powerPreference: 'high-performance',
       trackTimestamp: perfRequested
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.04;
@@ -630,6 +632,7 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
               splatCount: splatMesh?.sceneData.count ?? null,
               readout: perfReadout,
               gpuDrawTimings: tracksGpuDraw,
+              msaaSamples: renderer?.samples ?? 0,
               ...perf.snapshot()
             })
           },

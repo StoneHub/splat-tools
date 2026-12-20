@@ -2,11 +2,14 @@
 // Records frame, sort and GPU pass timings for the splat renderers in /play and /flight.
 //
 //   node scripts/perf-baseline.mjs <origin> [--scan <file.ply>] [--seconds 10] [--out <file.json>]
-//                                  [--headed] [--capped] [--only <case,case>]
+//                                  [--headed] [--capped] [--only <case,case>] [--aa <0|1>]
+//                                  [--dpr <n>]
 //
 // <origin> is a served build (see "Safari replay" in AGENTS.md), e.g. http://127.0.0.1:8787.
 // --scan adds a large-scan run of Stage and /flight. The file is read locally by the page
 // and never leaves this machine; its name is not written to the output.
+// --aa forces antialiasing off or on (the page's ?aa= switch); without it each page decides.
+// --dpr sets device pixels per CSS pixel (default 2).
 // Needs Playwright, which is not a dependency of this repo: install it anywhere and point
 // PLAYWRIGHT_MODULE at its entry file, or run with it resolvable as "playwright".
 //
@@ -20,7 +23,7 @@ import { pathToFileURL } from 'node:url';
 const args = process.argv.slice(2);
 const origin = args[0];
 if (!origin || origin.startsWith('--')) {
-  console.error('usage: node scripts/perf-baseline.mjs <origin> [--scan file] [--seconds n] [--out file] [--headed] [--capped] [--only a,b]');
+  console.error('usage: node scripts/perf-baseline.mjs <origin> [--scan file] [--seconds n] [--out file] [--headed] [--capped] [--only a,b] [--aa 0|1] [--dpr n]');
   process.exit(2);
 }
 const flag = (name) => args.includes(`--${name}`);
@@ -33,6 +36,8 @@ const scanPath = opt('scan', null);
 const outPath = opt('out', null);
 const only = opt('only', null)?.split(',');
 const capped = flag('capped');
+const aa = opt('aa', null);
+const dpr = Number(opt('dpr', '2'));
 
 const playwrightEntry = process.env.PLAYWRIGHT_MODULE;
 const { chromium } = await import(playwrightEntry ? pathToFileURL(playwrightEntry).href : 'playwright');
@@ -52,7 +57,7 @@ const browser = await chromium.launch({
 });
 const context = await browser.newContext({
   viewport: { width: 1440, height: 900 },
-  deviceScaleFactor: 2
+  deviceScaleFactor: dpr
 });
 // Keep the measurement off the analytics endpoints.
 await context.route(/cloudflareinsights|posthog/, (route) => route.abort());
@@ -103,7 +108,7 @@ for (const c of cases) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   try {
-    await page.goto(origin + c.path);
+    await page.goto(origin + c.path + (aa === null ? '' : `&aa=${aa}`));
     await waitForFrames(page, c.tool);
     if (c.scan) {
       await loadScan(page, c.tool);
@@ -153,20 +158,21 @@ const rows = results.map((r) => {
     ms(r, 'gpuSort'),
     ms(r, 'gpuGather'),
     ms(r, 'gpuDraw'),
+    r.msaaSamples ? `${r.msaaSamples}x` : 'off',
     ''
   ].join(' | ').trim();
 });
 
 const table = [
-  `Chromium ${version}, 1440×900 at 2x, ${capped ? 'vsync on' : 'frame-rate cap off'}, ${seconds} s per case. Times in ms.`,
+  `Chromium ${version}, 1440×900 at ${dpr}x, ${capped ? 'vsync on' : 'frame-rate cap off'}, ${seconds} s per case. Times in ms.`,
   '',
-  '| Case | Splats | fps | Frame | Frame p95 | Step | Render call | Sort on main thread | Sort in worker | Sorts/s | Upload MB/s | GPU project | GPU sort | GPU gather | GPU draw |',
-  '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+  '| Case | Splats | fps | Frame | Frame p95 | Step | Render call | Sort on main thread | Sort in worker | Sorts/s | Upload MB/s | GPU project | GPU sort | GPU gather | GPU draw | MSAA |',
+  '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
   ...rows
 ].join('\n');
 console.log(table);
 
 if (outPath) {
-  await writeFile(outPath, JSON.stringify({ chromium: version, capped, seconds, results }, null, 2));
+  await writeFile(outPath, JSON.stringify({ chromium: version, capped, seconds, dpr, aa, results }, null, 2));
 }
 if (results.some((r) => r.failed)) process.exitCode = 1;

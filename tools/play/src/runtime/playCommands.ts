@@ -14,6 +14,8 @@ export interface PlayPerfReport extends PerfSnapshot {
   gpuPassTimings: boolean;
   /** Whether GPU render-pass timings (`gpuDraw`) are available. */
   gpuDrawTimings: boolean;
+  /** MSAA samples per pixel: 4 with antialiasing on, 0 with it off. */
+  msaaSamples: number;
 }
 
 export interface PlayCommandContext {
