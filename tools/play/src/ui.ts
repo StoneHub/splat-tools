@@ -9,6 +9,7 @@ import {
 import { PlayRuntime } from './runtime/playRuntime';
 import { PlayModeManager } from './runtime/modeManager';
 import { createPlayCommandRegistry } from './runtime/playCommands';
+import '@splat-tools/ui';
 
 export interface PlayHostContext {
   getTrayFiles: () => readonly File[];
@@ -16,40 +17,25 @@ export interface PlayHostContext {
   /** Notifies when the shared File Tray changes; returns an unsubscribe function. */
   subscribeTray?: (listener: () => void) => () => void;
   registerToolCommands: (toolId: string, registry: ToolCommandRegistry) => () => void;
+  /** File the user sent here from the File Tray's "Open in"; consumed once. */
+  takeHandoff?: () => File | undefined;
 }
 
 const PLAY_STYLES = `
-.play-shell{position:relative;width:100%;height:calc(100dvh - 86px);min-height:360px;background:#0b0f18;overflow:hidden;border-top:1px solid rgba(148,163,184,.16)}
 .play-canvas{display:block;width:100%;height:100%;touch-action:none}
-.play-hud{position:absolute;top:12px;left:12px;right:12px;display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px;pointer-events:none;z-index:5}
+.play-canvas.picking{cursor:crosshair}
 .play-bar-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .play-mode-hud{display:contents}
-.play-group{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 8px;border-radius:10px;background:rgba(11,15,24,.78);backdrop-filter:blur(10px);border:1px solid rgba(148,163,184,.2);pointer-events:auto}
 .play-mode-group{border-color:rgba(56,189,248,.34)}
-.play-btn{appearance:none;border:1px solid rgba(148,163,184,.25);background:rgba(30,41,59,.72);color:#e2e8f0;font:500 12px/1 system-ui,sans-serif;padding:7px 10px;border-radius:7px;cursor:pointer;transition:background .15s,border-color .15s}
-.play-btn[hidden]{display:none}
-.play-btn:disabled{opacity:.42;cursor:not-allowed}
-.play-btn:hover:not(:disabled){background:rgba(51,65,85,.85);border-color:rgba(56,189,248,.5)}
-.play-btn.active,.play-btn.primary{background:rgba(14,165,233,.22);border-color:#38bdf8;color:#e0f2fe}
 .play-btn.glass{background:rgba(34,211,238,.2);border-color:#22d3ee;color:#cffafe}
-.play-btn.rec{background:rgba(239,68,68,.24);border-color:#f87171;color:#fecaca}
-.play-canvas.picking{cursor:crosshair}
-.play-label{font:500 12px/1 system-ui,sans-serif;color:#94a3b8;display:inline-flex;align-items:center;gap:6px;padding:0 4px}
-.play-label input[type="range"]{width:76px;accent-color:#38bdf8}
-.play-status{position:absolute;left:12px;bottom:12px;max-width:calc(100% - 24px);padding:6px 10px;border-radius:8px;background:rgba(11,15,24,.82);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,.18);font:500 11.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#cbd5e1;pointer-events:none;z-index:6;overflow-wrap:anywhere}
-.play-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(11,15,24,.88);z-index:8}
+.play-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(5,8,14,.88);z-index:8}
 .play-overlay[hidden]{display:none}
-.play-error{max-width:460px;width:100%;padding:18px 20px;border-radius:12px;background:#111827;border:1px solid rgba(248,113,113,.38);color:#e2e8f0}
+.play-error{max-width:460px;width:100%;padding:18px 20px;border-radius:12px;border-color:rgba(248,113,113,.38)}
 .play-error h2{margin:0 0 8px;font-size:15px}
 .play-error p{margin:0 0 12px;color:#94a3b8;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
-.play-error .play-error-actions{display:flex;gap:8px;flex-wrap:wrap}
 .play-mobile-toggle{display:none}
-@media (max-width: 640px){
-  .play-hud{top:8px;left:8px;right:8px;gap:6px}
-  .play-group{padding:4px 6px;gap:4px}
-  .play-btn{font-size:11.5px;padding:6px 8px}
-  .play-status{left:8px;bottom:8px;max-width:calc(100% - 16px);font-size:11px}
-  .play-mobile-toggle{display:inline-flex;align-items:center}
+@media (max-width: 760px){
+  .play-mobile-toggle{display:inline-flex}
   .play-shell.mobile-hud-collapsed .play-mode-hud,
   .play-shell.mobile-hud-collapsed .play-actions-group{display:none}
 }
@@ -91,23 +77,23 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
   ).join('');
 
   const shell = document.createElement('div');
-  shell.className = 'play-shell mobile-hud-collapsed';
+  shell.className = 'ui ui-stage play-shell mobile-hud-collapsed';
   shell.innerHTML = `
     <canvas class="play-canvas" data-play-canvas></canvas>
-    <div class="play-hud">
+    <div class="ui-hud play-hud">
       <div class="play-bar-row">
-        <div class="play-group play-mode-group" role="tablist" aria-label="Physics mode">${modeButtonsHtml}<button type="button" class="play-btn play-mobile-toggle" data-action="toggle-hud" aria-expanded="false">Controls</button></div>
-        <div class="play-group play-actions-group">
-          <label class="play-btn" style="display:inline-flex;align-items:center">Open .ply/.splat<input type="file" accept=".ply,.splat" data-open-splat hidden /></label>
-          <button type="button" class="play-btn" data-load-tray hidden>Load Tray Splat</button>
+        <div class="ui-group glass play-group play-mode-group" role="group" aria-label="Physics mode">${modeButtonsHtml}<button type="button" class="play-btn play-mobile-toggle" data-action="toggle-hud" aria-expanded="false">Controls</button></div>
+        <div class="ui-group glass play-group play-actions-group">
+          <label class="btn play-btn">Open .ply/.splat<input type="file" accept=".ply,.splat" data-open-splat hidden /></label>
+          <button type="button" class="play-btn tray-io" data-load-tray hidden>Tray Splat</button>
           <button type="button" class="play-btn" data-action="record">Record WebM</button>
         </div>
       </div>
       <div class="play-mode-hud" data-mode-hud></div>
     </div>
-    <div class="play-status" data-play-status>Initializing…</div>
+    <div class="ui-readout glass play-status" data-play-status>Initializing…</div>
     <div class="play-overlay" data-play-overlay hidden>
-      <div class="play-error">
+      <div class="play-error glass">
         <h2 data-overlay-title>Graphics Error</h2>
         <p data-overlay-message></p>
         <div class="play-error-actions">
@@ -128,20 +114,12 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
   const overlayTitleEl = shell.querySelector<HTMLElement>('[data-overlay-title]')!;
   const overlayMessageEl = shell.querySelector<HTMLElement>('[data-overlay-message]')!;
 
-  const syncShellHeight = () => {
-    if (typeof window === 'undefined') return;
-    const top = Math.max(54, Math.ceil(shell.getBoundingClientRect().top));
-    shell.style.height = `calc(100dvh - ${top + 16}px)`;
-  };
-  syncShellHeight();
-
   let disposed = false;
   let bootEpoch = 0;
   let rafId = 0;
   let runtime: PlayRuntime | null = null;
   let modeManager: PlayModeManager | null = null;
   let resizeObserver: ResizeObserver | null = null;
-  let headerResizeObserver: ResizeObserver | null = null;
   let unregisterCommands: (() => void) | null = null;
   let mediaRecorder: MediaRecorder | null = null;
   let recordedChunks: Blob[] = [];
@@ -344,18 +322,6 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
   shell.addEventListener('dragover', onDragOver);
   shell.addEventListener('drop', onDrop);
 
-  const onWindowResize = () => {
-    syncShellHeight();
-  };
-  if (typeof window !== 'undefined') {
-    window.addEventListener('resize', onWindowResize);
-  }
-  const hubBar = typeof document !== 'undefined' ? document.querySelector('.hub-bar') : null;
-  if (hubBar && typeof ResizeObserver !== 'undefined') {
-    headerResizeObserver = new ResizeObserver(() => syncShellHeight());
-    headerResizeObserver.observe(hubBar);
-  }
-
   const recoverFromWebGpuFailure = (reason: string) => {
     if (disposed || recoveredToWebGL) return false;
     recoveredToWebGL = true;
@@ -371,11 +337,10 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
     const isStale = () => disposed || epoch !== bootEpoch;
     teardownSession();
     hideOverlay();
-    syncShellHeight();
 
     try {
       const width = Math.max(320, shell.clientWidth || window.innerWidth);
-      const height = Math.max(320, shell.clientHeight || window.innerHeight - 86);
+      const height = Math.max(320, shell.clientHeight || window.innerHeight - 44);
 
       const rt = await PlayRuntime.create(canvas, width, height, {
         forceWebGL: opts?.forceWebGL,
@@ -437,28 +402,24 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
         }
       });
 
-      if (host) {
-        unregisterCommands = host.registerToolCommands(
-          'play',
-          createPlayCommandRegistry({
-            getModeId: () => modeManager?.modeId ?? null,
-            getActiveController: () => modeManager?.active ?? null,
-            switchMode: async (modeId) => {
-              if (!modeManager) return null;
-              setActiveModeButtons(modeId);
-              return await modeManager.switchTo(modeId);
-            },
-            getRuntimeMeta: () => ({
-              safariShimActive: rt.safariShimActive,
-              weightsSource: rt.weightsAsset.source,
-              weightsPrecision: rt.weightsAsset.precision,
-              backendKind: rt.backendKind,
-              gpuProfile: rt.gpuProfile,
-              fallbackReason: rt.fallbackReason
-            })
-          })
-        );
-      }
+      const commands = createPlayCommandRegistry({
+        getModeId: () => modeManager?.modeId ?? null,
+        getActiveController: () => modeManager?.active ?? null,
+        switchMode: async (modeId) => {
+          if (!modeManager) return null;
+          setActiveModeButtons(modeId);
+          return await modeManager.switchTo(modeId);
+        },
+        getRuntimeMeta: () => ({
+          safariShimActive: rt.safariShimActive,
+          weightsSource: rt.weightsAsset.source,
+          weightsPrecision: rt.weightsAsset.precision,
+          backendKind: rt.backendKind,
+          gpuProfile: rt.gpuProfile,
+          fallbackReason: rt.fallbackReason
+        })
+      });
+      if (host) unregisterCommands = host.registerToolCommands('play', commands);
 
       resizeObserver = new ResizeObserver(() => {
         if (!runtime || isStale()) return;
@@ -487,6 +448,17 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
         throw modeErr;
       }
       if (isStale()) return;
+
+      // File Tray "Open in Play": load the file the user picked, through the same paths as the HUD.
+      const handoff = host?.takeHandoff?.();
+      if (handoff && /\.(ply|splat)$/i.test(handoff.name)) {
+        void importSplatFileToActiveMode(handoff);
+      } else if (handoff && /\.json$/i.test(handoff.name)) {
+        void handoff
+          .text()
+          .then((txt) => commands.run('importColliders', { document: JSON.parse(txt) }))
+          .catch((err) => setStatus(`Import error: ${err instanceof Error ? err.message : String(err)}`));
+      }
 
       let lastTime = performance.now();
       let frameCount = 0;
@@ -544,10 +516,6 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
     openInput.removeEventListener('change', onOpenSplatChange);
     shell.removeEventListener('dragover', onDragOver);
     shell.removeEventListener('drop', onDrop);
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('resize', onWindowResize);
-    }
-    headerResizeObserver?.disconnect();
     unsubscribeTray?.();
     teardownSession();
     container.innerHTML = '';

@@ -158,12 +158,12 @@ export async function createClothMode(host: PlayModeHost): Promise<PlayModeContr
   };
 
   hudContainer.innerHTML = `
-    <div class="play-group">
+    <div class="ui-group glass play-group">
       <button type="button" class="play-btn active" data-cloth-preset="flag">Flag</button>
       <button type="button" class="play-btn" data-cloth-preset="curtain">Curtain</button>
       <button type="button" class="play-btn" data-cloth-preset="drape">Drape</button>
     </div>
-    <div class="play-group">
+    <div class="ui-group glass play-group">
       <button type="button" class="play-btn active" data-cloth-tool="grab">Grab</button>
       <button type="button" class="play-btn" data-cloth-tool="tear">Tear</button>
       <button type="button" class="play-btn" data-cloth-tool="orbit">Orbit</button>
@@ -172,16 +172,16 @@ export async function createClothMode(host: PlayModeHost): Promise<PlayModeContr
       <button type="button" class="play-btn" data-cloth-mat="denim">Denim</button>
       <button type="button" class="play-btn" data-cloth-mat="canvas">Canvas</button>
     </div>
-    <div class="play-group">
+    <div class="ui-group glass play-group">
       <button type="button" class="play-btn primary" data-cloth-action="gust">Gust</button>
       <button type="button" class="play-btn" data-cloth-action="pin">Unpin</button>
       <button type="button" class="play-btn" data-cloth-action="obstacle">Orb</button>
       <button type="button" class="play-btn" data-cloth-action="wire">Wire</button>
       <button type="button" class="play-btn" data-cloth-action="pause">Pause</button>
       <button type="button" class="play-btn" data-cloth-action="reset">Reset</button>
-      <label class="play-label">Wind<input type="range" min="0" max="14" step="0.2" value="6" data-cloth-wind /></label>
-      <label class="play-label">Relight<input type="range" min="0" max="1" step="0.05" value="0.85" data-cloth-relight /></label>
-      <label class="play-label">Scale<input type="range" min="0.5" max="1.8" step="0.05" value="1" data-cloth-scale /></label>
+      <label class="ui-inline play-label">Wind<input type="range" min="0" max="14" step="0.2" value="6" data-cloth-wind /></label>
+      <label class="ui-inline play-label">Relight<input type="range" min="0" max="1" step="0.05" value="0.85" data-cloth-relight /></label>
+      <label class="ui-inline play-label">Scale<input type="range" min="0.5" max="1.8" step="0.05" value="1" data-cloth-scale /></label>
     </div>
   `;
 

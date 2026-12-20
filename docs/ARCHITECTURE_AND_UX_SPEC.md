@@ -47,11 +47,14 @@ splat-tools/
 │   │   ├── plyStream.ts          # Chunked PLY header/vertex reader + streaming SH-rotated merger
 │   │   ├── sog.ts                # SOG container/meta.json header inspector
 │   │   └── synthetic.ts          # Deterministic 3DGS PLY fixture generator (with SH)
-│   └── viewer/                   # @splat-tools/viewer (camera, picking, minimap, adapter)
-│       ├── adapter.ts            # SplatViewerAdapter contract (single, inset, overlay, pick)
-│       ├── inMemory.ts           # Deterministic headless viewer for replay tests
-│       ├── minimap.ts            # 2D top-down XZ projection + hit testing
-│       └── playcanvas.ts         # Lazy PlayCanvas adapter factory (never in hub bundle)
+│   ├── viewer/                   # @splat-tools/viewer (camera, picking, minimap, adapter)
+│   │   ├── adapter.ts            # SplatViewerAdapter contract (single, inset, overlay, pick)
+│   │   ├── inMemory.ts           # Deterministic headless viewer for replay tests
+│   │   ├── minimap.ts            # 2D top-down XZ projection + hit testing
+│   │   └── playcanvas.ts         # Lazy PlayCanvas adapter factory (never in hub bundle)
+│   └── ui/                       # @splat-tools/ui — shared tool chrome (lazy `ui-chrome` chunk)
+│       ├── chrome.css            # Stage, HUD, rail, readout, button and File Tray marker styles
+│       └── index.ts              # railInset(): centre a view in the area the rail leaves visible
 ├── tools/
 │   ├── merge/                    # @splat-tools/merge — /merge v2 (lazy chunk)
 │   │   ├── controller.ts         # Replayable MergeController (Undo/Redo, Sim3, ICP, chunked export)
@@ -59,22 +62,51 @@ splat-tools/
 │   │   └── ui.ts                 # Dual-view / Overlay + XZ minimap + landmark panel
 │   ├── flight/                   # @splat-tools/flight — /flight adapter (lazy chunk)
 │   │   └── ui.ts                 # .flight.json validator + Flight Studio host bridge
-│   └── inspect/                  # @splat-tools/inspect — /inspect (zero-WebGL lazy chunk)
-│       └── ui.ts                 # Instant PLY/SOG header, SH degree, bounds & opacity audit
+│   ├── inspect/                  # @splat-tools/inspect — /inspect (zero-WebGL lazy chunk)
+│   │   └── ui.ts                 # Instant PLY/SOG header, SH degree, bounds & opacity audit
+│   ├── sky/                      # /sky — Fix Sky dome + floater prune (lazy chunk)
+│   ├── colliders/                # /colliders — collision shell editor (lazy chunk)
+│   └── play/                     # /play — WebGPU Stage, Cloth and Squish (lazy chunk)
 └── apps/
     └── hub/                      # tools.monroes.space thin shell (~20 KB raw / <8 KB gz)
         ├── index.html
         ├── vite.config.ts        # Route-level manualChunks isolation
         └── src/
-            ├── main.ts           # History router + dynamic import() loader + File Tray
+            ├── main.ts           # History router + dynamic import() loader + bar + Tray button
             ├── fileTray.ts       # Shared in-memory File handle store across tools
-            └── style.css         # Minimal dark studio design tokens
+            ├── trayKinds.ts      # File kind by name + which tools can open each kind
+            ├── trayPanel.ts      # Lazy `tray-panel` chunk: popover, "Open in", hub command bus
+            └── style.css         # Design tokens, bar and home page only
 ```
 
 ### Dependency Rules
 1. `packages/contracts` and `packages/io` have **zero DOM and zero PlayCanvas imports** — they run identically in the browser, Web Workers, Node CLIs, and future Splats Lab bridge scripts.
 2. `apps/hub` imports **only** lightweight types and lazy `() => import(...)` loaders for `tools/*`. Visiting `/` or `/inspect` must never download `/merge` or PlayCanvas.
 3. No tool may import another tool directly; tools pass files via the Hub's `FileTray` and state via `@splat-tools/contracts` JSON documents.
+4. Tool chrome comes from `@splat-tools/ui`. Tools and the lazy tray panel import it; the hub entry never does, so it stays out of the shell budget.
+
+### Shell, Chrome & File Tray
+
+Every tool route fills the viewport under a 44 px bar. Tools appear in workflow order: Inspect, Merge, Sky, Colliders, Flight, Play.
+
+**Chrome classes (`packages/ui/src/chrome.css`).** A tool root is `.ui.ui-stage`. Inside it:
+
+| Class | Role |
+| --- | --- |
+| `.ui-view` | The 3D canvas, full-bleed |
+| `.ui-hud` + `.ui-group.glass` | Floating button capsules, top left |
+| `.ui-rail.glass` | Floating panel, right. Add `.has-rail` to the stage; add `.rail-docked` when the view must not run under it (`/merge`) |
+| `.ui-readout.glass` | One-line status, bottom left |
+| `.ui-label`, `.ui-row`, `.ui-slider` | Rail section heading, button row, labelled range input |
+| `.tray-io` | Amber tray glyph on any control that reads from or writes to the File Tray |
+
+Below 760 px the view stacks above the rail and the HUD becomes one swipeable row. Labels name the function only; tools carry no explanatory copy.
+
+**File Tray.** The bar's Tray button shows the file count and opens a popover listing each file with its kind, size, a remove button and "Open in" links for the tools that accept that kind (`TRAY_TARGETS` in `trayKinds.ts`). Adding a file from any tool or by dropping it anywhere on the page opens the popover briefly with only the new file, so a save in `/colliders` offers Play and Flight in place. Files are identified by name and size, newest first, and live only in page memory.
+
+**Handoff.** "Open in" moves the file to the front of the tray, navigates, and passes it to the target tool through `host.takeHandoff()`. The tool loads it on mount; the handoff is consumed once and dropped if the user navigates elsewhere.
+
+**Hub commands.** `window.splatTools.hub` exposes `list_tray`, `open_in { name, tool }`, `remove_file { name }` and `clear_tray`. `open_in` rejects a tool that cannot open that kind.
 
 ---
 

@@ -28,45 +28,37 @@ import {
   type FlightPresetId
 } from './flightPath';
 import { FlightMapCanvas } from './mapCanvas';
+import '@splat-tools/ui';
 
 export interface FlightHostContext {
   getTrayFiles: () => readonly File[];
   addTrayFile?: (file: File) => void;
+  subscribeTray?: (listener: () => void) => () => void;
+  /** File the user sent here from the File Tray's "Open in"; consumed once. */
+  takeHandoff?: () => File | undefined;
   registerToolCommands?: (toolId: string, registry: ToolCommandRegistry) => () => void;
 }
 
 const FLIGHT_STYLES = `
-.flight-studio{display:grid;grid-template-columns:minmax(0,1fr) 430px;height:calc(100vh - 54px);min-height:560px;background:#070b13;border-top:1px solid rgba(148,163,184,.16);overflow:hidden}
-.flight-stage{position:relative;min-width:0;min-height:0;background:#070b13;overflow:hidden}
+.flight-studio{--rail:348px}
+.flight-stage{background:#070b13}
 .flight-3d{display:block;width:100%;height:100%;touch-action:none}
-.flight-stage-top{position:absolute;top:12px;left:12px;right:12px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;pointer-events:none;z-index:5}
-.flight-stage-bot{position:absolute;left:12px;right:12px;bottom:12px;display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:11px;background:rgba(11,15,24,.82);backdrop-filter:blur(10px);border:1px solid rgba(148,163,184,.22);z-index:5}
-.flight-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 8px;border-radius:10px;background:rgba(11,15,24,.82);backdrop-filter:blur(10px);border:1px solid rgba(148,163,184,.2);pointer-events:auto}
-.fl-btn{appearance:none;border:1px solid rgba(148,163,184,.26);background:rgba(30,41,59,.74);color:#e2e8f0;font:500 12px/1 system-ui,sans-serif;padding:7px 10px;border-radius:7px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
-.fl-btn[hidden]{display:none}
-.fl-btn:hover{background:rgba(51,65,85,.9);border-color:rgba(56,189,248,.55)}
-.fl-btn.active,.fl-btn.primary{background:rgba(14,165,233,.24);border-color:#38bdf8;color:#e0f2fe}
-.fl-btn.warn{background:rgba(239,68,68,.2);border-color:#f87171;color:#fecaca}
-.fl-btn.ok{background:rgba(34,197,94,.2);border-color:#4ade80;color:#dcfce7}
-.fl-scrub{flex:1;accent-color:#38bdf8;cursor:pointer}
-.fl-time{font:500 11.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:#cbd5e1;min-width:86px;text-align:right}
-.flight-rail{display:flex;flex-direction:column;gap:10px;padding:12px;border-left:1px solid rgba(148,163,184,.16);background:#0b101b;overflow-y:auto}
-.fl-section{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:11px;background:#0f1624;border:1px solid rgba(148,163,184,.15)}
-.fl-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.fl-title{font:600 12.5px/1.2 system-ui,sans-serif;color:#f1f5f9;margin:0}
-.fl-map-wrap{position:relative;border-radius:9px;overflow:hidden;border:1px solid rgba(148,163,184,.2);aspect-ratio:1/1;width:100%;max-height:360px}
+.fl-timeline{position:absolute;left:12px;right:calc(var(--rail) + 24px);bottom:12px;z-index:5;display:flex;align-items:center;gap:10px;padding:6px 12px 6px 6px;border-radius:11px}
+.fl-status{bottom:64px}
+.fl-scrub{flex:1;min-width:0}
+.fl-time{font:500 11.5px/1 var(--mo);color:#cbd5e1;min-width:86px;text-align:right}
+.fl-map-wrap{position:relative;border-radius:9px;overflow:hidden;border:1px solid var(--b);aspect-ratio:1/1;width:100%;flex:none}
 .fl-map{display:block;width:100%;height:100%;touch-action:none}
-.fl-sliders{display:grid;grid-template-columns:1fr;gap:7px}
-.fl-slider-row{display:grid;grid-template-columns:72px 1fr 48px;align-items:center;gap:8px;font:500 12px/1 system-ui,sans-serif;color:#cbd5e1}
-.fl-slider-row input[type="range"]{width:100%;accent-color:#38bdf8}
-.fl-val{font:500 11.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;color:#7dd3fc;text-align:right}
-.fl-pill{font:500 11.5px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;padding:6px 8px;border-radius:7px;border:1px solid rgba(148,163,184,.2);background:#070b13;color:#cbd5e1}
+.fl-slider-row{display:grid;grid-template-columns:64px 1fr 48px;align-items:center;gap:8px;font:12px/1 system-ui,sans-serif;color:#bccde1}
+.fl-slider-row input{width:100%;margin:0}
+.fl-val{font:11.5px/1 var(--mo);color:#7dd3fc;text-align:right}
+.fl-pill{font:500 11.5px/1.3 var(--mo);padding:6px 9px;border-radius:7px;border:1px solid var(--b);background:#05080ecc;color:#cbd5e1}
 .fl-pill.pass{border-color:rgba(74,222,128,.45);color:#bbf7d0}
 .fl-pill.clip{border-color:rgba(248,113,113,.55);color:#fecaca}
-.fl-details summary{cursor:pointer;font:500 12px/1.3 system-ui,sans-serif;color:#94a3b8;user-select:none}
-.fl-details textarea{margin-top:8px;width:100%;font:11.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:#070b13;color:#cbd5e1;border:1px solid rgba(148,163,184,.2);border-radius:7px;padding:8px}
-.fl-status-overlay{position:absolute;left:12px;top:60px;padding:5px 9px;border-radius:7px;background:rgba(11,15,24,.78);border:1px solid rgba(148,163,184,.18);font:500 11.5px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;color:#cbd5e1;pointer-events:none;z-index:4}
-@media (max-width: 980px){.flight-studio{grid-template-columns:1fr;height:auto;overflow:visible}.flight-stage{height:56vh;min-height:360px}.flight-rail{border-left:none;border-top:1px solid rgba(148,163,184,.16)}}
+.fl-details summary{cursor:pointer;user-select:none}
+.fl-details[open] summary{margin-bottom:8px}
+.fl-details textarea{margin-bottom:6px}
+@media (max-width: 760px){.fl-timeline{right:8px;left:8px;bottom:auto;top:calc(56dvh - 52px)}.fl-status{top:calc(56dvh - 92px)}}
 `;
 
 export function mountFlightTool(container: HTMLElement, host?: FlightHostContext): () => void {
@@ -76,82 +68,74 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
   container.appendChild(styleEl);
 
   const studio = document.createElement('div');
-  studio.className = 'flight-studio';
+  studio.className = 'ui ui-stage has-rail flight-studio';
   studio.innerHTML = `
-    <section class="flight-stage">
+    <section class="ui-view flight-stage">
       <canvas class="flight-3d" data-flight-3d></canvas>
-      <div class="flight-stage-top">
-        <div class="flight-bar">
-          <button type="button" class="fl-btn active" data-demo="sr22">SR-22</button>
-          <button type="button" class="fl-btn" data-demo="atelier">Atelier</button>
-          <label class="fl-btn">Open .ply/.splat<input type="file" accept=".ply,.splat" data-open-splat hidden /></label>
-          <button type="button" class="fl-btn" data-load-tray-splat hidden>Tray Splat</button>
-        </div>
-        <div class="flight-bar">
-          <button type="button" class="fl-btn active" data-cam="pov">Ride Camera</button>
-          <button type="button" class="fl-btn" data-cam="overview">Overview</button>
-          <button type="button" class="fl-btn" data-action="record">Record WebM</button>
-        </div>
-      </div>
-      <div class="fl-status-overlay" data-3d-status>Loading Cirrus SR-22…</div>
-      <div class="flight-stage-bot">
-        <button type="button" class="fl-btn primary" data-action="play-toggle">⏸ Pause</button>
-        <input type="range" class="fl-scrub" min="0" max="1000" value="0" data-scrub />
-        <span class="fl-time" data-time>0.0s / 12.0s</span>
-      </div>
     </section>
-
-    <aside class="flight-rail">
-      <div class="fl-section">
-        <div class="fl-row">
-          <h2 class="fl-title">Draw Flight Path</h2>
-          <div class="btn-group">
-            <button type="button" class="fl-btn active" data-tool="draw">Draw Loop</button>
-            <button type="button" class="fl-btn" data-tool="edit">Edit Points</button>
-          </div>
-        </div>
-        <div class="fl-map-wrap">
-          <canvas class="fl-map" width="420" height="420" data-flight-map></canvas>
-        </div>
-        <div class="fl-row">
-          <div class="btn-group">
-            <button type="button" class="fl-btn active" data-preset="orbit">Orbit</button>
-            <button type="button" class="fl-btn" data-preset="figure8">Figure-8</button>
-            <button type="button" class="fl-btn" data-preset="lowpass">Low Pass</button>
-          </div>
-          <button type="button" class="fl-btn warn" data-action="auto-lift" hidden>Auto-Lift Clear</button>
-        </div>
-        <div class="fl-pill" data-clearance-pill>Computing solid shell…</div>
+    <div class="ui-hud">
+      <div class="ui-group glass">
+        <button type="button" class="fl-btn active" data-demo="sr22">SR-22</button>
+        <button type="button" class="fl-btn" data-demo="atelier">Atelier</button>
+        <label class="btn fl-btn">Open .ply/.splat<input type="file" accept=".ply,.splat" data-open-splat hidden /></label>
+        <button type="button" class="fl-btn tray-io" data-load-tray-splat hidden>Tray Splat</button>
       </div>
+      <div class="ui-group glass">
+        <button type="button" class="fl-btn active" data-cam="pov">Ride Camera</button>
+        <button type="button" class="fl-btn" data-cam="overview">Overview</button>
+        <button type="button" class="fl-btn" data-action="record">Record WebM</button>
+      </div>
+    </div>
+    <div class="ui-readout glass fl-status" data-3d-status>Loading Cirrus SR-22…</div>
+    <div class="fl-timeline glass">
+      <button type="button" class="fl-btn primary" data-action="play-toggle">⏸ Pause</button>
+      <input type="range" class="fl-scrub" min="0" max="1000" value="0" data-scrub />
+      <span class="fl-time" data-time>0.0s / 12.0s</span>
+    </div>
 
-      <div class="fl-section">
-        <div class="fl-row">
-          <h2 class="fl-title">Camera &amp; Timing</h2>
-          <div class="btn-group">
-            <button type="button" class="fl-btn active" data-look="subject">Focus Target</button>
-            <button type="button" class="fl-btn" data-look="ahead">Look Ahead</button>
-          </div>
-        </div>
-        <div class="fl-sliders">
-          <label class="fl-slider-row"><span>Height</span><input type="range" min="0.25" max="5.5" step="0.05" value="1.55" data-height /><span class="fl-val" data-height-val>1.55m</span></label>
-          <label class="fl-slider-row"><span>Duration</span><input type="range" min="4" max="30" step="1" value="12" data-duration /><span class="fl-val" data-duration-val>12s</span></label>
-          <label class="fl-slider-row"><span>FOV</span><input type="range" min="35" max="90" step="1" value="55" data-fov /><span class="fl-val" data-fov-val>55°</span></label>
-        </div>
-        <div class="fl-row">
-          <button type="button" class="fl-btn primary" data-action="export-flight">Export .flight.json</button>
-          <button type="button" class="fl-btn" data-use-tray-colliders hidden>Use Tray Colliders</button>
-          <a class="fl-btn" href="https://splat-flight.monroesawesome.workers.dev/" target="_blank" rel="noreferrer">Hosted Bridge ↗</a>
+    <aside class="ui-rail glass flight-rail">
+      <div class="ui-row between">
+        <h2 class="ui-label">Path</h2>
+        <div class="ui-row">
+          <button type="button" class="fl-btn active" data-tool="draw">Draw Loop</button>
+          <button type="button" class="fl-btn" data-tool="edit">Edit Points</button>
         </div>
       </div>
-
-      <details class="fl-section fl-details">
-        <summary>Advanced JSON (flight.json &amp; colliders.json)</summary>
-        <textarea rows="8" data-flight-json></textarea>
-        <div class="fl-row" style="margin-top:6px">
+      <div class="fl-map-wrap">
+        <canvas class="fl-map" width="420" height="420" data-flight-map></canvas>
+      </div>
+      <div class="ui-row">
+        <button type="button" class="fl-btn active" data-preset="orbit">Orbit</button>
+        <button type="button" class="fl-btn" data-preset="figure8">Figure-8</button>
+        <button type="button" class="fl-btn" data-preset="lowpass">Low Pass</button>
+        <button type="button" class="fl-btn warn" data-action="auto-lift" hidden>Auto-Lift Clear</button>
+      </div>
+      <div class="fl-pill" data-clearance-pill>Computing solid shell…</div>
+      <button type="button" class="fl-btn tray-io" data-use-tray-colliders hidden>Use Tray Colliders</button>
+      <hr>
+      <div class="ui-row between">
+        <h2 class="ui-label">Camera</h2>
+        <div class="ui-row">
+          <button type="button" class="fl-btn active" data-look="subject">Focus Target</button>
+          <button type="button" class="fl-btn" data-look="ahead">Look Ahead</button>
+        </div>
+      </div>
+      <label class="fl-slider-row"><span>Height</span><input type="range" min="0.25" max="5.5" step="0.05" value="1.55" data-height /><span class="fl-val" data-height-val>1.55m</span></label>
+      <label class="fl-slider-row"><span>Duration</span><input type="range" min="4" max="30" step="1" value="12" data-duration /><span class="fl-val" data-duration-val>12s</span></label>
+      <label class="fl-slider-row"><span>FOV</span><input type="range" min="35" max="90" step="1" value="55" data-fov /><span class="fl-val" data-fov-val>55°</span></label>
+      <hr>
+      <div class="ui-row fill">
+        <button type="button" class="fl-btn primary tray-io" data-action="export-flight" title="Save .flight.json to the File Tray and download">Export .flight.json</button>
+        <a class="btn fl-btn" href="https://splat-flight.monroesawesome.workers.dev/" target="_blank" rel="noreferrer">Hosted Bridge ↗</a>
+      </div>
+      <details class="fl-details">
+        <summary class="ui-label">JSON</summary>
+        <textarea rows="7" aria-label="flight.json" data-flight-json></textarea>
+        <div class="ui-row fill">
           <button type="button" class="fl-btn" data-action="apply-json">Apply flight.json</button>
-          <input type="file" accept=".json" data-collider-file />
+          <label class="btn fl-btn">Open colliders.json<input type="file" accept=".json" hidden data-collider-file /></label>
         </div>
-        <textarea rows="6" data-collider-json></textarea>
+        <textarea rows="5" aria-label="colliders.json" data-collider-json></textarea>
       </details>
     </aside>
   `;
@@ -245,6 +229,9 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
     }
   };
   refreshTrayButtons();
+  const unsubscribeTray = host?.subscribeTray?.(() => {
+    if (!disposed) refreshTrayButtons();
+  });
 
   const updatePathRibbon3D = () => {
     if (!pathLine) return;
@@ -844,17 +831,35 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
     colliderFileInput.value = '';
   });
 
-  void boot3D().catch((err) => {
-    if (!disposed) {
-      status3dEl.textContent = `3D init failed: ${err instanceof Error ? err.message : String(err)}`;
+  // File Tray "Open in Flight": load the file the user picked through the same paths as the buttons.
+  const applyHandoff = () => {
+    const file = host?.takeHandoff?.();
+    if (!file || disposed) return;
+    if (/\.(ply|splat)$/i.test(file.name)) void loadSplatFile(file);
+    else if (/colliders.*\.json$/i.test(file.name)) void importShell(file);
+    else if (/\.json$/i.test(file.name)) {
+      void file.text().then((txt) => {
+        if (disposed) return;
+        flightJsonArea.value = txt;
+        studio.querySelector<HTMLButtonElement>('[data-action="apply-json"]')!.click();
+      });
     }
-  });
+  };
+
+  void boot3D()
+    .catch((err) => {
+      if (!disposed) {
+        status3dEl.textContent = `3D init failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    })
+    .then(applyHandoff);
 
   return () => {
     disposed = true;
     cancelAnimationFrame(rafId);
     if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
     resizeObserver?.disconnect();
+    unsubscribeTray?.();
     unregisterCommands?.();
     mapCanvas.dispose();
     orbit?.dispose();

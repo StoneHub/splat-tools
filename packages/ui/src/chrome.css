@@ -1,0 +1,340 @@
+/*
+ * @splat-tools/ui — shared tool chrome.
+ * Loaded lazily with the first tool route (or the File Tray panel); never part of the hub entry.
+ *
+ *   .ui            scope for shared controls (every tool root and hub popover)
+ *   .ui-stage      full-bleed tool root; chrome floats over the view
+ *   .ui-view       the 3D/2D viewport, edge to edge
+ *   .ui-hud        floating top row of .ui-group control capsules
+ *   .ui-rail       floating right-hand panel (stacks under the view on phones)
+ *   .ui-readout    bottom-left mono status chip
+ *   .glass         the one floating surface
+ *   .tray-io       marks any control that pulls from or pushes to the File Tray
+ */
+
+.glass {
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid var(--b);
+  box-shadow: var(--sh), 0 10px 30px #0000005c;
+}
+
+/* Stage */
+.ui-stage {
+  --rail: 316px;
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: #05080e;
+}
+.ui-view {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.ui-view > canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+}
+/* Split-view tools keep the view clear of the rail instead of running under it. */
+.ui-stage.rail-docked > .ui-view {
+  right: calc(var(--rail) + 24px);
+}
+
+/* HUD */
+.ui-hud {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+.ui-stage.has-rail .ui-hud {
+  right: calc(var(--rail) + 24px);
+}
+.ui-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  pointer-events: auto;
+}
+
+/* Rail */
+.ui-rail {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 6;
+  width: var(--rail);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: #94a3b840 transparent;
+}
+.ui-rail hr {
+  width: 100%;
+  margin: 2px 0;
+  border: 0;
+  border-top: 1px solid var(--b);
+}
+.ui-label {
+  margin: 0;
+  font: 600 10.5px/1.2 var(--mo);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--mu);
+}
+.ui-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.ui-row.fill > * {
+  flex: 1;
+}
+.ui-row.between {
+  justify-content: space-between;
+}
+.ui-note {
+  font: 11.5px/1.35 var(--mo);
+  color: var(--mu);
+  overflow-wrap: anywhere;
+}
+.ui-note:empty {
+  display: none;
+}
+.ui-note[role='alert'] {
+  color: #fda4af;
+}
+
+/* Readout */
+.ui-readout {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 5;
+  max-width: calc(100% - 24px);
+  padding: 6px 10px;
+  border-radius: 8px;
+  font: 500 11.5px/1.35 var(--mo);
+  color: #cbd5e1;
+  pointer-events: none;
+  overflow-wrap: anywhere;
+}
+.ui-stage.has-rail .ui-readout {
+  max-width: calc(100% - var(--rail) - 36px);
+}
+
+/* Controls */
+:where(.ui) button,
+:where(.ui) .btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--b);
+  background: #ffffff0d;
+  color: var(--tx);
+  font: 500 12px/1.2 system-ui, sans-serif;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+:where(.ui) [hidden] {
+  display: none;
+}
+:where(.ui) button:hover:not(:disabled),
+:where(.ui) .btn:hover {
+  border-color: var(--bh);
+  background: #ffffff1a;
+}
+:where(.ui) button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+:where(.ui) button.active,
+:where(.ui) button[aria-pressed='true'],
+:where(.ui) .btn.active {
+  background: #38bdf82b;
+  border-color: #38bdf88c;
+  color: #e0f2fe;
+}
+:where(.ui) button.primary,
+:where(.ui) .btn.primary {
+  background: #0284c7;
+  border-color: var(--ac);
+  color: #fff;
+}
+:where(.ui) button.warn,
+:where(.ui) button.rec {
+  background: #ef444433;
+  border-color: #f87171;
+  color: #fecaca;
+}
+:where(.ui) button.ok {
+  background: #22c55e33;
+  border-color: #4ade80;
+  color: #dcfce7;
+}
+/* Inside a glass capsule, controls go ghost until selected. */
+:where(.ui-group) > button:not(.active, .primary, .warn, .rec, .ok, [aria-pressed='true']),
+:where(.ui-group) > .btn:not(.active, .primary) {
+  border-color: transparent;
+  background: transparent;
+}
+:where(.ui) .btn input[type='file'] {
+  display: none;
+}
+:where(.ui) input[type='range'] {
+  accent-color: var(--ac);
+  cursor: pointer;
+}
+:where(.ui) select,
+:where(.ui) textarea {
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--b);
+  background: #05080ecc;
+  color: var(--tx);
+  font: 12px/1.4 system-ui, sans-serif;
+}
+:where(.ui) textarea {
+  font-family: var(--mo);
+  font-size: 11.5px;
+  resize: vertical;
+}
+
+/* Inline label + range inside a HUD capsule. */
+.ui-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  font: 500 12px/1 system-ui, sans-serif;
+  color: var(--mu);
+}
+.ui-inline input[type='range'] {
+  width: 76px;
+}
+
+/* Label / value / range, stacked. */
+.ui-slider {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 4px 8px;
+  font: 12px/1.2 system-ui, sans-serif;
+  color: #bccde1;
+}
+.ui-slider output {
+  font: 11.5px var(--mo);
+  color: #7dd3fc;
+}
+.ui-slider input {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin: 0;
+}
+
+/* File Tray handoff marker: one glyph, one colour, everywhere. */
+.tray-io::before {
+  content: '';
+  flex: none;
+  width: 10px;
+  height: 6px;
+  border: 1.5px solid var(--tray);
+  border-top: 0;
+  border-radius: 0 0 3px 3px;
+}
+
+/* Status block used by non-viewport panels. */
+.status-banner {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #05080ecc;
+  border: 1px solid var(--b);
+  font: 11px/1.45 var(--mo);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 760px) {
+  .ui-hud {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    gap: 6px;
+  }
+  .ui-readout {
+    left: 8px;
+    bottom: 8px;
+    max-width: calc(100% - 16px);
+    font-size: 11px;
+  }
+  /* Rail tools: the HUD becomes one swipeable row so it never buries the viewport. */
+  .ui-stage.has-rail .ui-hud {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ui-stage.has-rail .ui-group {
+    flex: none;
+    flex-wrap: nowrap;
+  }
+  /* Rail tools stack: viewport on top, controls scroll beneath. */
+  .ui-stage.has-rail {
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
+  }
+  .ui-stage.has-rail > .ui-view {
+    position: relative;
+    right: 0;
+    height: 56dvh;
+    min-height: 320px;
+  }
+  .ui-stage.has-rail .ui-hud,
+  .ui-stage.has-rail .ui-readout {
+    right: 8px;
+    max-width: calc(100% - 16px);
+  }
+  .ui-stage.has-rail .ui-readout {
+    bottom: auto;
+    top: calc(56dvh - 40px);
+  }
+  .ui-rail {
+    position: static;
+    width: auto;
+    border-radius: 0;
+    border-width: 1px 0 0;
+    box-shadow: none;
+    overflow: visible;
+  }
+}

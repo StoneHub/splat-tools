@@ -18,6 +18,7 @@
       "@splat-tools/contracts": ["packages/contracts/src/index.ts"],
       "@splat-tools/io": ["packages/io/src/index.ts"],
       "@splat-tools/viewer": ["packages/viewer/src/index.ts"],
+      "@splat-tools/ui": ["packages/ui/src/index.ts"],
       "@splat-tools/merge": ["tools/merge/src/index.ts"],
       "@splat-tools/flight": ["tools/flight/src/index.ts"],
       "@splat-tools/inspect": ["tools/inspect/src/index.ts"],

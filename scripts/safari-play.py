@@ -93,7 +93,7 @@ try:
         click('Undo')
         click('Redo')
         click('Save to Tray')
-        wait_for("document.body.innerText.includes('Tray: sr-22.colliders.json')")
+        wait_for("document.querySelector('[data-tray-count]').textContent==='1'")
         js("document.querySelector('[data-route=play]').click()")
         wait_for("document.body.innerText.includes('120k splats')")
         click('Tray Colliders')

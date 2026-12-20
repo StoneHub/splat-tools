@@ -12,11 +12,14 @@ import {
 } from '@splat-tools/viewer';
 import { createMergeCommandRegistry, type MergeViewerInfo } from './commands';
 import { createMergeController, type MergeSide, type MergeSnapshot } from './controller';
+import '@splat-tools/ui';
 import './merge.css';
 
 export interface MergeHostContext {
   getTrayFiles(): readonly File[];
   addTrayFile(file: File): void;
+  /** File the user sent here from the File Tray's "Open in"; consumed once. */
+  takeHandoff?(): File | undefined;
   registerToolCommands(toolId: string, registry: ToolCommandRegistry): () => void;
 }
 
@@ -73,99 +76,87 @@ export function mountMergeTool(container: HTMLElement, host: MergeHostContext): 
   };
 
   container.innerHTML = `
-    <div class="tool-merge">
-      <div class="merge-toolbar">
-        <div class="btn-group" role="group" aria-label="View mode">
+    <div class="ui ui-stage has-rail rail-docked tool-merge">
+      <section class="ui-view merge-stage" data-stage>
+        <div class="viewport-card" data-card="primary" data-drop-side="target">
+          <div class="viewport-canvas-wrap">
+            <canvas class="gl-canvas" data-canvas="primary"></canvas>
+            <canvas class="hud-canvas" data-hud="primary"></canvas>
+          </div>
+          <div class="ui-group glass viewport-bar">
+            <span class="viewport-title">
+              <strong data-primary-label>Target</strong>
+              <span class="muted" data-meta="primary">No file</span>
+              <span class="viewport-badge" data-badge="primary">Init…</span>
+            </span>
+            <button type="button" class="active hidden" data-action="toggle-tint" data-overlay-ctrl>Tint</button>
+            <label class="ui-inline hidden" data-overlay-ctrl>
+              <span>Src</span>
+              <input type="range" min="0.15" max="1" step="0.05" value="0.88" data-source-opacity />
+            </label>
+            <button type="button" data-frame="primary">Frame</button>
+            <label class="btn" data-pick-ctrl>Load .ply<input type="file" accept=".ply" data-load="target" /></label>
+          </div>
+        </div>
+
+        <div class="viewport-card" data-card="source" data-drop-side="source">
+          <div class="viewport-canvas-wrap">
+            <canvas class="gl-canvas" data-canvas="source"></canvas>
+            <canvas class="hud-canvas" data-hud="source"></canvas>
+          </div>
+          <div class="ui-group glass viewport-bar">
+            <span class="viewport-title">
+              <strong>Source</strong>
+              <span class="muted" data-meta="source">No file</span>
+              <span class="viewport-badge" data-badge="source">Init…</span>
+            </span>
+            <button type="button" data-frame="source">Frame</button>
+            <label class="btn">Load .ply<input type="file" accept=".ply" data-load="source" /></label>
+          </div>
+        </div>
+      </section>
+
+      <div class="ui-hud merge-toolbar">
+        <div class="ui-group glass" role="group" aria-label="View mode">
           <button type="button" data-view="pick" class="active">Dual Pick</button>
           <button type="button" data-view="overlay">Overlay</button>
         </div>
-        <div class="btn-group" role="group" aria-label="Alignment mode">
+        <div class="ui-group glass" role="group" aria-label="Alignment mode">
           <button type="button" data-align-mode="overlap" class="active">Overlap</button>
           <button type="button" data-align-mode="stitch">Stitch</button>
         </div>
-        <div class="btn-group">
+        <div class="ui-group glass">
           <button type="button" data-action="synthetic">Synthetic</button>
           <button type="button" data-action="synthetic-stitch">Stitch Demo</button>
           <button type="button" data-action="synthetic-solved">Demo Solved</button>
-          <label class="btn-file">Import JSON<input type="file" accept=".json" data-import-session /></label>
+          <label class="btn">Import JSON<input type="file" accept=".json" data-import-session /></label>
         </div>
-        <div class="btn-group">
+        <div class="ui-group glass">
           <button type="button" data-action="flip-up" title="Flip camera up axis for Y-down PLY">+Y Up</button>
           <button type="button" data-action="undo" disabled>Undo</button>
           <button type="button" data-action="redo" disabled>Redo</button>
         </div>
       </div>
 
-      <div class="merge-grid">
-        <section class="merge-stage" data-stage>
-          <div class="viewport-card" data-card="primary" data-drop-side="target">
-            <header>
-              <div class="viewport-title">
-                <strong data-primary-label>Target</strong>
-                <span class="muted" data-meta="primary">No file</span>
-              </div>
-              <div class="viewport-actions">
-                <button type="button" class="active hidden" data-action="toggle-tint" data-overlay-ctrl>Tint</button>
-                <label class="overlay-opacity hidden" data-overlay-ctrl>
-                  <span>Src</span>
-                  <input type="range" min="0.15" max="1" step="0.05" value="0.88" data-source-opacity />
-                </label>
-                <button type="button" data-frame="primary">Frame</button>
-                <label class="btn-file" data-pick-ctrl>Load .ply<input type="file" accept=".ply" data-load="target" /></label>
-              </div>
-            </header>
-            <div class="viewport-canvas-wrap">
-              <canvas class="gl-canvas" data-canvas="primary"></canvas>
-              <canvas class="hud-canvas" data-hud="primary"></canvas>
-              <span class="viewport-badge" data-badge="primary">Init…</span>
-            </div>
-          </div>
-
-          <div class="viewport-card" data-card="source" data-drop-side="source">
-            <header>
-              <div class="viewport-title">
-                <strong>Source</strong>
-                <span class="muted" data-meta="source">No file</span>
-              </div>
-              <div class="viewport-actions">
-                <button type="button" data-frame="source">Frame</button>
-                <label class="btn-file">Load .ply<input type="file" accept=".ply" data-load="source" /></label>
-              </div>
-            </header>
-            <div class="viewport-canvas-wrap">
-              <canvas class="gl-canvas" data-canvas="source"></canvas>
-              <canvas class="hud-canvas" data-hud="source"></canvas>
-              <span class="viewport-badge" data-badge="source">Init…</span>
-            </div>
-          </div>
-        </section>
-
-        <aside class="merge-rail">
-          <div class="card">
-            <canvas class="minimap-canvas" width="300" height="190" data-minimap></canvas>
-            <div class="status-banner" data-status></div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <strong>Landmarks</strong>
-              <button type="button" data-action="add-pair">+ Pair</button>
-            </div>
-            <div class="landmark-rows" data-landmarks></div>
-          </div>
-
-          <div class="card">
-            <div class="card-head"><strong>Refine &amp; Export</strong></div>
-            <div class="btn-stack">
-              <button type="button" data-action="refine-icp" disabled>ICP Refine</button>
-              <button type="button" data-action="toggle-transform" disabled>Use Coarse Sim3</button>
-              <button type="button" class="primary" data-action="export-ply" disabled>Export Merged .PLY</button>
-              <button type="button" data-action="export-session" disabled>Export Session .JSON</button>
-            </div>
-            <div class="progress-track hidden" data-progress-wrap><div class="progress-bar" data-progress></div></div>
-          </div>
-        </aside>
-      </div>
+      <aside class="ui-rail glass merge-rail">
+        <canvas class="minimap-canvas" width="300" height="190" data-minimap></canvas>
+        <div class="status-banner" data-status></div>
+        <hr>
+        <div class="ui-row between">
+          <h2 class="ui-label">Landmarks</h2>
+          <button type="button" data-action="add-pair">+ Pair</button>
+        </div>
+        <div class="landmark-rows" data-landmarks></div>
+        <hr>
+        <h2 class="ui-label">Refine &amp; export</h2>
+        <div class="ui-row fill">
+          <button type="button" data-action="refine-icp" disabled>ICP Refine</button>
+          <button type="button" data-action="toggle-transform" disabled>Use Coarse Sim3</button>
+        </div>
+        <button type="button" class="primary tray-io" data-action="export-ply" title="Save merged .ply to the File Tray and download" disabled>Export Merged .PLY</button>
+        <button type="button" data-action="export-session" disabled>Export Session .JSON</button>
+        <div class="progress-track hidden" data-progress-wrap><div class="progress-bar" data-progress></div></div>
+      </aside>
     </div>
   `;
 
@@ -711,6 +702,14 @@ export function mountMergeTool(container: HTMLElement, host: MergeHostContext): 
   container.addEventListener('drop', onDrop);
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('resize', onResize);
+
+  // File Tray "Open in Merge" with a session: replay it. A handed-off .ply is already first in the tray.
+  const handoff = host.takeHandoff?.();
+  if (handoff && /\.json$/i.test(handoff.name)) {
+    void handoff.text().then(text => {
+      if (!disposed) controller.importSessionJson(text);
+    });
+  }
 
   // Auto-bind first 2 PLY files from the Hub's shared File Tray if present
   const trayPlys = host.getTrayFiles().filter(f => f.name.toLowerCase().endsWith('.ply'));

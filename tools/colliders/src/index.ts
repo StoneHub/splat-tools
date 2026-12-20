@@ -15,12 +15,14 @@ import {
 import { parseSplatFile } from '../../play/src/splat/loaders';
 import { buildOrientedPaneFromPoints } from '../../play/src/stage/manualPanes';
 import { History, meshVolume } from './history';
+import { railInset } from '@splat-tools/ui';
 import './editor.css';
 
 type Host = {
   getTrayFiles(): readonly File[];
   addTrayFile(file: File): void;
   registerToolCommands(id: string, r: ToolCommandRegistry): () => void;
+  takeHandoff?(): File | undefined;
 };
 const defaults = { voxelSize: 0.065, minY: 0.09, closingRadiusMeters: DEFAULT_GAP_FILL_RADIUS_METERS };
 const ranges = [
@@ -53,25 +55,31 @@ function clear(group: T.Group) {
   }
 }
 export function mountColliders(root: HTMLElement, host: Host) {
-  const buttons = (names: string[]) => names.map((n) => `<button data-action="${n}">${n}</button>`).join('');
-  root.innerHTML = `<div class="co-studio"><div class="co-view"><canvas></canvas><output>Loading SR-22…</output></div>
-  <aside class="co-panel"><strong>Colliders</strong>
-  <section>${buttons(['SR-22', 'Tray splat'])}<label class="co-file">Open<input type="file" hidden accept=".splat,.ply,.json"></label></section>
-  <small data-name></small><hr><strong>Shell</strong>
-  ${ranges.map(([key, label, min, max, step]) => `<label>${label}<output></output><input data-key="${key}" type="range" min="${min}" max="${max}" step="${step}"></label>`).join('')}
-  <section>${buttons(['Wire', 'Solid', 'Off'])}</section><hr><strong>Shapes</strong>
-  <section>${buttons(['Patch 3-Pt', 'Box', 'Sphere', 'Cylinder', 'Capsule'])}</section>
+  const buttons = (names: string[]) =>
+    names
+      .map((n) => `<button type="button"${n.startsWith('Tray') ? ' class="tray-io"' : ''} data-action="${n}">${n}</button>`)
+      .join('');
+  const row = (names: string[]) => `<div class="ui-row fill">${buttons(names)}</div>`;
+  root.innerHTML = `<div class="ui ui-stage has-rail co-studio"><div class="ui-view co-view"><canvas></canvas></div>
+  <output class="ui-readout glass" data-status>Loading SR-22…</output>
+  <aside class="ui-rail glass co-panel"><h2 class="ui-label">Scene</h2>
+  <div class="ui-row fill">${buttons(['SR-22', 'Tray splat'])}<label class="btn">Open<input type="file" hidden accept=".splat,.ply,.json"></label></div>
+  <small class="ui-note" data-name></small><hr><h2 class="ui-label">Shell</h2>
+  ${ranges.map(([key, label, min, max, step]) => `<label class="ui-slider">${label}<output></output><input data-key="${key}" type="range" min="${min}" max="${max}" step="${step}"></label>`).join('')}
+  ${row(['Wire', 'Solid', 'Off'])}<hr><h2 class="ui-label">Shapes</h2>
+  ${row(['Patch 3-Pt', 'Box', 'Sphere', 'Cylinder', 'Capsule'])}
   <select aria-label="Shape"></select>
-  <section>${buttons(['Move', 'Rotate', 'Scale', 'Delete'])}</section>
-  <section>${buttons(['Undo', 'Redo', 'Reset'])}</section><hr>
-  <section>${buttons(['Tray flight', 'Clear flight'])}</section><small data-flight></small>
-  <small role="alert"></small>
-  <section><button class="co-primary" data-action="Save to Tray">Save to Tray</button>${buttons(['Download'])}</section>
+  ${row(['Move', 'Rotate', 'Scale', 'Delete'])}
+  ${row(['Undo', 'Redo', 'Reset'])}<hr><h2 class="ui-label">Flight clearance</h2>
+  ${row(['Tray flight', 'Clear flight'])}<small class="ui-note" data-flight></small>
+  <small class="ui-note" role="alert"></small>
+  <div class="ui-row fill co-actions"><button type="button" class="primary tray-io" data-action="Save to Tray">Save to Tray</button>${buttons(['Download'])}</div>
   </aside></div>`;
   const get = <E extends HTMLElement = HTMLElement>(s: string) => root.querySelector<E>(s)!;
   const canvas = get<HTMLCanvasElement>('canvas'),
     view = get('.co-view'),
-    status = get('.co-view output'),
+    studio = get('.co-studio'),
+    status = get('[data-status]'),
     error = get('[role=alert]'),
     select = get<HTMLSelectElement>('select');
   const renderer = new T.WebGLRenderer({ canvas, antialias: true });
@@ -109,23 +117,15 @@ export function mountColliders(root: HTMLElement, host: Host) {
   gizmo.addEventListener('dragging-changed', (e) => {
     orbit.enabled = !e.value;
   });
-  const fit = () => {
-    const studio = get('.co-studio');
-    studio.style.height =
-      innerWidth <= 760
-        ? 'auto'
-        : Math.max(460, innerHeight - studio.getBoundingClientRect().top - window.scrollY - 16) + 'px';
-  };
-  fit();
-  const header = document.querySelector('.hub-bar');
-  const layout = new ResizeObserver(fit);
-  if (header) layout.observe(header);
-  window.addEventListener('resize', fit);
   const resize = new ResizeObserver(() => {
     const w = view.clientWidth,
       h = view.clientHeight;
     if (!w || !h) return;
     camera.aspect = w / h;
+    // Full-bleed view: shift the principal point so the scene centres in the area the rail leaves visible.
+    const inset = railInset(studio);
+    if (inset) camera.setViewOffset(w, h, inset / 2, 0, w, h);
+    else camera.clearViewOffset();
     camera.updateProjectionMatrix();
     renderer.setSize(w, h, false);
     draw();
@@ -574,13 +574,19 @@ export function mountColliders(root: HTMLElement, host: Host) {
       } else refresh();
     } else run('select', { id: ray.intersectObjects(edits.children)[0]?.object.name ?? '' });
   };
-  run('loadDemo');
+  // File Tray "Open in Colliders": the handed-off file is already at the front of the tray.
+  const handoff = host.takeHandoff?.();
+  if (handoff && /\.(ply|splat)$/i.test(handoff.name)) run('loadTray');
+  else if (handoff && /flight.*\.json$/i.test(handoff.name))
+    void registry
+      .run('loadDemo')
+      .then(() => registry.run('loadFlight'))
+      .catch(fail);
+  else run('loadDemo');
   return () => {
     disposed = true;
     unregister();
     resize.disconnect();
-    layout.disconnect();
-    window.removeEventListener('resize', fit);
     orbit.dispose();
     gizmo.dispose();
     grid.dispose();

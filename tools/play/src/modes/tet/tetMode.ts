@@ -151,28 +151,28 @@ export async function createTetMode(host: PlayModeHost): Promise<PlayModeControl
   };
 
   hudContainer.innerHTML = `
-    <div class="play-group">
+    <div class="ui-group glass play-group">
       <button type="button" class="play-btn active" data-tet-obj="gummy-bear">Gummy Bear</button>
       <button type="button" class="play-btn" data-tet-obj="jelly-torus">Jelly Torus</button>
       <button type="button" class="play-btn" data-tet-obj="marbled-orb">Marbled Orb</button>
       <button type="button" class="play-btn" data-tet-obj="layered-cube">Layered Cube</button>
     </div>
-    <div class="play-group">
+    <div class="ui-group glass play-group">
       ${TET_MATERIAL_PRESET_ORDER.map(
         (id) =>
           `<button type="button" class="play-btn${id === currentPreset ? ' active' : ''}" data-tet-mat="${id}">${TET_MATERIAL_PRESETS[id].label}</button>`
       ).join('')}
     </div>
-    <div class="play-group">
+    <div class="ui-group glass play-group">
       <button type="button" class="play-btn primary" data-tet-action="drop">Drop</button>
       <button type="button" class="play-btn" data-tet-action="bounce">Bounce</button>
       <button type="button" class="play-btn" data-tet-action="toss">Toss</button>
       <button type="button" class="play-btn active" data-tet-action="cov">Cov Σ'</button>
       <button type="button" class="play-btn" data-tet-action="cage">Cage</button>
       <button type="button" class="play-btn" data-tet-action="pause">Pause</button>
-      <label class="play-label">Strain<input type="range" min="0" max="1" step="0.05" value="0" data-tet-strain /></label>
-      <label class="play-label">Scale<input type="range" min="0.5" max="1.8" step="0.05" value="1" data-tet-scale /></label>
-      <label class="play-label">Cage Res<input type="range" min="3" max="8" step="1" value="5" data-tet-res /></label>
+      <label class="ui-inline play-label">Strain<input type="range" min="0" max="1" step="0.05" value="0" data-tet-strain /></label>
+      <label class="ui-inline play-label">Scale<input type="range" min="0.5" max="1.8" step="0.05" value="1" data-tet-scale /></label>
+      <label class="ui-inline play-label">Cage Res<input type="range" min="3" max="8" step="1" value="5" data-tet-res /></label>
     </div>
   `;
 
