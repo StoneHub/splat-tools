@@ -23,6 +23,7 @@ import {
   type FixSkyAnalysisContext
 } from '@splat-tools/io';
 import { buildFixSkyDemoPly } from './demoScene';
+import { railInset } from '@splat-tools/ui';
 import './sky.css';
 
 export interface SkyToolHostContext {
@@ -102,64 +103,66 @@ function fixedOutputName(sourceName: string): string {
 
 export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () => void {
   root.innerHTML = `
-    <div class="sky-studio">
-      <div class="sky-view" data-sky-view>
+    <div class="ui ui-stage has-rail sky-studio">
+      <div class="ui-view sky-view" data-sky-view>
         <canvas data-sky-canvas></canvas>
-        <output class="sky-hud" data-sky-hud>Loading…</output>
       </div>
-      <aside class="sky-panel" data-sky-panel>
-        <strong>Fix Sky</strong>
-        <div class="sky-row">
-          <label class="sky-file">Open .PLY<input type="file" hidden accept=".ply" data-sky-file></label>
-          <button type="button" data-action="loadTray">Tray .PLY</button>
+      <output class="ui-readout glass sky-hud" data-sky-hud>Loading…</output>
+      <aside class="ui-rail glass sky-panel" data-sky-panel>
+        <h2 class="ui-label">Scene</h2>
+        <div class="ui-row fill">
+          <label class="btn">Open .PLY<input type="file" hidden accept=".ply" data-sky-file></label>
+          <button type="button" class="tray-io" data-action="loadTray">Tray .PLY</button>
           <button type="button" data-action="loadDemo">Demo</button>
         </div>
-        <small data-sky-source></small>
-        <div class="sky-row">
+        <small class="ui-note" data-sky-source></small>
+        <div class="ui-row fill">
           <button type="button" data-view="before" aria-pressed="false">Before</button>
           <button type="button" data-view="after" aria-pressed="true">After</button>
           <button type="button" data-action="flipUp" data-up-btn>-Y Up</button>
         </div>
-        <div class="sky-row">
+        <div class="ui-row fill">
           <button type="button" data-cam="horizon" aria-pressed="true">Horizon</button>
           <button type="button" data-cam="sky" aria-pressed="false">Sky</button>
           <button type="button" data-cam="overview" aria-pressed="false">Overview</button>
           <button type="button" data-action="resetCamera">Reset</button>
         </div>
         <hr>
-        <label>Sky Style
+        <h2 class="ui-label">Sky</h2>
+        <label class="sky-field">Style
           <select data-sky-style>
             ${FIX_SKY_STYLES.map(s => `<option value="${s}">${STYLE_LABELS[s]}</option>`).join('')}
           </select>
         </label>
-        <label class="sky-slider">Horizon Pitch<output data-out="horizonPitchDeg">0.0°</output>
+        <label class="ui-slider">Horizon Pitch<output data-out="horizonPitchDeg">0.0°</output>
           <input type="range" data-key="horizonPitchDeg" min="-20" max="20" step="0.5" value="0">
         </label>
-        <label class="sky-slider">Haze<output data-out="hazeStrength">0.35</output>
+        <label class="ui-slider">Haze<output data-out="hazeStrength">0.35</output>
           <input type="range" data-key="hazeStrength" min="0" max="1" step="0.05" value="0.35">
         </label>
-        <label class="sky-slider">Warmth<output data-out="warmth">0.00</output>
+        <label class="ui-slider">Warmth<output data-out="warmth">0.00</output>
           <input type="range" data-key="warmth" min="-1" max="1" step="0.05" value="0">
         </label>
-        <label class="sky-slider">Cloud Softness<output data-out="cloudSoftness">0.30</output>
+        <label class="ui-slider">Cloud Softness<output data-out="cloudSoftness">0.30</output>
           <input type="range" data-key="cloudSoftness" min="0" max="1" step="0.05" value="0.3">
         </label>
         <hr>
+        <h2 class="ui-label">Prune</h2>
         <label class="sky-toggle">
-          <span>Prune Sky Floaters</span>
+          <span>Sky floaters</span>
           <input type="checkbox" data-sky-prune>
         </label>
-        <label class="sky-slider">Prune Distance<output data-out="pruneDistanceMultiplier">1.15×</output>
+        <label class="ui-slider">Prune Distance<output data-out="pruneDistanceMultiplier">1.15×</output>
           <input type="range" data-key="pruneDistanceMultiplier" min="0.5" max="3" step="0.05" value="1.15" disabled>
         </label>
-        <label class="sky-slider">Sensitivity<output data-out="pruneSensitivity">0.50</output>
+        <label class="ui-slider">Sensitivity<output data-out="pruneSensitivity">0.50</output>
           <input type="range" data-key="pruneSensitivity" min="0" max="1" step="0.05" value="0.5" disabled>
         </label>
         <div class="sky-prune-count" data-prune-readout>Prune: 0 splats</div>
-        <small role="alert" data-sky-error></small>
+        <small class="ui-note" role="alert" data-sky-error></small>
         <div class="sky-actions">
-          <button type="button" class="sky-primary" data-action="downloadFixedPly">Download Fixed .PLY</button>
-          <button type="button" data-action="bakeToTray">Send to File Tray</button>
+          <button type="button" class="primary" data-action="downloadFixedPly">Download Fixed .PLY</button>
+          <button type="button" class="tray-io" data-action="bakeToTray">Save to Tray</button>
         </div>
       </aside>
     </div>
@@ -260,24 +263,15 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
   orbit.addEventListener('change', onOrbitChange);
   orbit.addEventListener('end', onOrbitEnd);
 
-  const fitStudioHeight = () => {
-    studio.style.height =
-      window.innerWidth <= 760
-        ? 'auto'
-        : `${Math.max(480, window.innerHeight - studio.getBoundingClientRect().top - window.scrollY - 16)}px`;
-  };
-  fitStudioHeight();
-
-  const headerBar = document.querySelector('.hub-bar');
-  const layoutObs = new ResizeObserver(fitStudioHeight);
-  if (headerBar) layoutObs.observe(headerBar);
-  window.addEventListener('resize', fitStudioHeight);
-
   const viewObs = new ResizeObserver(() => {
     const w = viewEl.clientWidth;
     const h = viewEl.clientHeight;
     if (!w || !h) return;
     camera.aspect = w / h;
+    // Full-bleed view: centre the projection in the area the floating rail leaves visible.
+    const inset = railInset(studio);
+    if (inset) camera.setViewOffset(w, h, inset / 2, 0, w, h);
+    else camera.clearViewOffset();
     camera.updateProjectionMatrix();
     renderer.setSize(w, h, false);
     draw();
@@ -1022,9 +1016,7 @@ export function mountSkyTool(root: HTMLElement, host: SkyToolHostContext): () =>
   return () => {
     disposed = true;
     unregisterCommands();
-    layoutObs.disconnect();
     viewObs.disconnect();
-    window.removeEventListener('resize', fitStudioHeight);
     viewEl.removeEventListener('dragover', onDragOver);
     viewEl.removeEventListener('dragleave', onDragLeave);
     viewEl.removeEventListener('drop', onDrop);

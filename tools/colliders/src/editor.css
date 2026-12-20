@@ -1,138 +1,14 @@
-.co-studio {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 268px;
-  background: #080f19;
-  border: 1px solid #243347;
-  border-radius: 14px;
-  overflow: hidden;
-  height: calc(100dvh - 108px);
-  min-height: 460px;
-}
-.co-view {
-  min-width: 0;
-  position: relative;
-  overflow: hidden;
-}
-.co-view canvas {
-  display: block;
-  position: absolute;
-  inset: 0;
-  height: 100%;
-  width: 100%;
-  touch-action: none;
-}
-.co-view output {
-  position: absolute;
-  bottom: 14px;
-  left: 14px;
-  background: #08111edb;
-  padding: 8px 12px;
-  border-radius: 8px;
-  font: 12px var(--mo);
-  pointer-events: none;
-}
-.co-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-  background: #0e1725;
-  border-left: 1px solid #23364b;
-  overflow: auto;
-}
-.co-panel strong {
-  font-size: 14px;
-}
-.co-panel section {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.co-panel button,
-.co-panel select,
-.co-panel .co-file {
-  background: #172334;
-  border: 1px solid #314359;
-  border-radius: 7px;
-  padding: 7px 9px;
-  color: #edf6ff;
-  font: 12px system-ui;
-  cursor: pointer;
-  flex: 1;
-  white-space: nowrap;
-  text-align: center;
-}
-.co-panel button:hover,
-.co-panel button[aria-pressed='true'],
-.co-panel .co-primary {
-  color: #7dd3fc;
-  border-color: #38bdf8;
-  background: #0d283e;
-}
-.co-panel button:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-.co-panel label,
-.co-panel small {
-  font: 12px system-ui;
-  color: #bccde1;
-}
-.co-panel label output {
-  float: right;
-  color: #7dd3fc;
-}
-.co-panel input[type='range'] {
-  width: 100%;
-  margin: 6px 0 0;
-  accent-color: #38bdf8;
-}
-.co-panel select {
-  width: 100%;
-  flex: none;
-}
-.co-panel hr {
-  border: 0;
-  border-top: 1px solid #27374b;
-  width: 100%;
-  margin: 0;
+/* /colliders — only what the shared chrome (@splat-tools/ui) does not already provide. */
+.co-actions {
+  position: sticky;
+  bottom: -12px;
+  margin: auto -12px -12px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--b);
+  background: #0a0e17;
 }
 @media (max-width: 760px) {
-  .co-studio {
-    grid-template-columns: 1fr;
-    grid-template-rows: 48dvh auto;
-    height: auto;
-  }
-  .co-panel {
-    border: 0;
-  }
-  .co-view output {
-    font-size: 10px;
-  }
-}
-.co-panel small:empty {
-  display: none;
-}
-.co-panel small {
-  overflow-wrap: anywhere;
-}
-.co-panel [role='alert'] {
-  color: #fda4af;
-}
-.co-panel section:last-of-type {
-  position: sticky;
-  bottom: -16px;
-  margin: 0 -16px -16px;
-  padding: 10px 16px 16px;
-  background: #0e1725;
-  border-top: 1px solid #27374b;
-}
-@media (min-width: 761px) and (max-height: 900px) {
-  .co-panel {
-    gap: 8px;
-  }
-  .co-panel button,
-  .co-panel .co-file {
-    padding: 5px 7px;
+  .co-actions {
+    position: static;
   }
 }

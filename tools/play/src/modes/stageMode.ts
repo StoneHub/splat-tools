@@ -194,30 +194,30 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
   scene.add(pickMarkersGroup);
 
   hudContainer.innerHTML = `
-    <div class="play-group">
+    <div class="ui-group glass play-group">
       <button type="button" class="play-btn" data-scene="sr22">SR-22</button>
       <button type="button" class="play-btn" data-scene="atelier">Atelier</button>
     </div>
-    <div class="play-group">
+    <div class="ui-group glass play-group">
       <button type="button" class="play-btn primary" data-action="silk">Drop Silk</button>
       <button type="button" class="play-btn" data-action="linen">Drop Linen</button>
       <button type="button" class="play-btn" data-action="paper">Toss Paper</button>
       <button type="button" class="play-btn" data-action="reset">Reset</button>
       <button type="button" class="play-btn" data-action="pause">Pause</button>
-      <label class="play-label">Wind<input type="range" min="0" max="1" step="0.05" value="0.35" data-wind /></label>
+      <label class="ui-inline play-label">Wind<input type="range" min="0" max="1" step="0.05" value="0.35" data-wind /></label>
     </div>
-    <div class="play-group">
+    <div class="ui-group glass play-group">
       <button type="button" class="play-btn active" data-shell="hidden">Shell Off</button>
       <button type="button" class="play-btn" data-shell="wireframe">Shell Wire</button>
       <button type="button" class="play-btn" data-shell="solid">Shell Solid</button>
-      <label class="play-label" title="Closes openings in the collision shell, such as windows. Higher fills larger gaps; lowest leaves the scan as captured.">Fill Gaps<input type="range" min="0" max="0.18" step="0.06" value="${DEFAULT_GAP_FILL_RADIUS_METERS}" data-seal-radius /></label>
+      <label class="ui-inline play-label" title="Closes openings in the collision shell, such as windows. Higher fills larger gaps; lowest leaves the scan as captured.">Fill Gaps<input type="range" min="0" max="0.18" step="0.06" value="${DEFAULT_GAP_FILL_RADIUS_METERS}" data-seal-radius /></label>
       <button type="button" class="play-btn" data-action="patch-3pt">Patch 3-Pt</button>
       <button type="button" class="play-btn" data-action="sr22-glass">SR-22 Glass</button>
       <button type="button" class="play-btn" data-action="undo-collider" disabled>Undo</button>
       <button type="button" class="play-btn" data-action="reset-panes" disabled>Reset Panes</button>
-      <button type="button" class="play-btn" data-action="tray-colliders" hidden>Tray Colliders</button>
-      <label class="play-btn" style="display:inline-flex;align-items:center">Import JSON<input type="file" accept=".json" data-import-colliders hidden /></label>
-      <button type="button" class="play-btn primary" data-action="export-colliders">Export JSON</button>
+      <button type="button" class="play-btn tray-io" data-action="tray-colliders" hidden>Tray Colliders</button>
+      <label class="btn play-btn">Import JSON<input type="file" accept=".json" data-import-colliders hidden /></label>
+      <button type="button" class="play-btn primary tray-io" data-action="export-colliders" title="Save colliders.json to the File Tray and download">Export JSON</button>
     </div>
   `;
 
