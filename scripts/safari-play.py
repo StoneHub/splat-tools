@@ -54,6 +54,9 @@ def wait_for(expression, timeout=28):
 
 def click(label):
     button = "Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===" + json.dumps(label) + "&&!b.disabled&&b.getClientRects().length)"
+    # A narrow automation window gets the phone layout, which starts with the controls folded away.
+    js("const t=document.querySelector('.play-shell.mobile-hud-collapsed [data-action=toggle-hud]');"
+       "if(t&&t.getClientRects().length)t.click()")
     wait_for(button)
     js(button + '.click()')
 

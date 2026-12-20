@@ -18,4 +18,5 @@ Run `python3 scripts/safari-play.py http://127.0.0.1:8787` or substitute the dep
 The isolated Safari tab should load SR-22, add silk, switch Cloth → Squish → Stage,
 then import three colliders from the editor through the Tray with no console errors.
 Use `--stage-only` after the origin to isolate startup/CSP failures. Safari must already
-permit remote automation; the script does not change settings.
+permit remote automation; the script does not change settings. If it times out waiting for
+an fps reading, check that the Mac's display is awake: Safari draws no frames while it sleeps.
