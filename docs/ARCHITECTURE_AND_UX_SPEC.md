@@ -108,6 +108,25 @@ Below 760 px the view stacks above the rail and the HUD becomes one swipeable ro
 
 **Hub commands.** `window.splatTools.hub` exposes `list_tray`, `open_in { name, tool }`, `remove_file { name }` and `clear_tray`. `open_in` rejects a tool that cannot open that kind.
 
+### Splat Rendering & Timings
+
+`/play` and `/flight` draw splats with three.js `WebGPURenderer` through two pipelines in `tools/play/src`.
+
+| Splats | Used by | Data | Sort |
+| --- | --- | --- | --- |
+| Static (`splat/WebGPUSplatMesh.ts`) | Stage, `/flight` | One float texture written once per scene (`splatDataTexture.ts`), three texels per splat | CPU counting sort in a Web Worker (`SplatDepthSorter.ts`); a re-sort uploads one `uint32` per splat |
+| Deforming (`runtime/gpuSplatPipeline.ts`) | Cloth, Squish | GPU buffers a simulation writes every frame | GPU bitonic sort and gather, every frame |
+
+The static pipeline also runs on the WebGL2 fallback. Its draw order follows the camera a frame or two behind, because the worker answers asynchronously. The first sort of a scene, forced sorts, and browsers without workers sort on the main thread.
+
+**Timings.** Both tools collect frame, CPU, sort and GPU pass times (`runtime/framePerf.ts`).
+
+- `?perf=1` shows them in the status line and turns on GPU timestamp queries.
+- Commands: `getPerf`, `resetPerf`, `setPerfReadout { enabled }`, and in `/play` `setAutoOrbit { enabled, speed }`.
+- `node scripts/perf-baseline.mjs <origin> [--scan <file>]` runs Stage, Cloth, Squish and `/flight` with a moving camera and prints a table. It needs Playwright, which this repo does not depend on. Run it on both revisions when changing a renderer.
+
+GPU draw time from timestamp queries overstates the cost when frames queue up. The frame interval with the frame-rate cap off is the number to compare.
+
 ---
 
 ## 3. `/merge` v2 UX & Architecture Fixes over v1
