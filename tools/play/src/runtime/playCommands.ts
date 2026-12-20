@@ -5,6 +5,16 @@ import {
   type PlayModeController,
   type PlayModeId
 } from './modeTypes';
+import type { PerfSnapshot } from './framePerf';
+
+export interface PlayPerfReport extends PerfSnapshot {
+  /** Whether the status line shows the timing readout. */
+  readout: boolean;
+  /** Whether per-pass GPU compute timings (`gpuProject`, `gpuSort`, `gpuGather`) are available. */
+  gpuPassTimings: boolean;
+  /** Whether GPU render-pass timings (`gpuDraw`) are available. */
+  gpuDrawTimings: boolean;
+}
 
 export interface PlayCommandContext {
   getModeId(): PlayModeId | null;
@@ -18,6 +28,10 @@ export interface PlayCommandContext {
     gpuProfile?: 'desktop' | 'mobile';
     fallbackReason?: string | null;
   };
+  getPerf?(): PlayPerfReport;
+  resetPerf?(): void;
+  setPerfReadout?(enabled: boolean): boolean;
+  setAutoOrbit?(enabled: boolean, speed?: number): { enabled: boolean; speed: number };
 }
 
 /**
@@ -68,6 +82,66 @@ export function createPlayCommandRegistry(ctx: PlayCommandContext): ToolCommandR
           ...(meta.fallbackReason !== undefined ? { fallbackReason: meta.fallbackReason } : {}),
           ...(active ? active.getState() : {})
         };
+      }
+    },
+    {
+      name: 'getPerf',
+      title: 'Get Timings',
+      description:
+        'Return frame, CPU, sort and GPU pass timings in ms for the active mode since the last reset. GPU timings need the page opened with ?perf=1.',
+      readOnly: true,
+      inputSchema: { type: 'object', properties: {} },
+      run: () => {
+        const perf = ctx.getPerf?.();
+        if (!perf) return { ok: false, error: 'Timings unavailable' };
+        const state = ctx.getActiveController()?.getState() ?? {};
+        return {
+          ok: true,
+          mode: ctx.getModeId(),
+          backendKind: ctx.getRuntimeMeta().backendKind ?? null,
+          splatCount: typeof state.splatCount === 'number' ? state.splatCount : null,
+          ...perf
+        };
+      }
+    },
+    {
+      name: 'resetPerf',
+      title: 'Reset Timings',
+      description: 'Clear collected timings and start a new measurement window.',
+      inputSchema: { type: 'object', properties: {} },
+      run: () => {
+        ctx.resetPerf?.();
+        return { ok: Boolean(ctx.resetPerf) };
+      }
+    },
+    {
+      name: 'setPerfReadout',
+      title: 'Show Timings',
+      description: 'Show or hide the timing readout in the status line.',
+      inputSchema: {
+        type: 'object',
+        properties: { enabled: { type: 'boolean' } },
+        required: ['enabled']
+      },
+      run: (args) => {
+        if (!ctx.setPerfReadout) return { ok: false, error: 'Timings unavailable' };
+        return { ok: true, readout: ctx.setPerfReadout(args?.enabled === true) };
+      }
+    },
+    {
+      name: 'setAutoOrbit',
+      title: 'Auto-Orbit Camera',
+      description:
+        'Rotate the camera around its target every frame. speed 1 turns 0.1° per frame; 6 or more re-sorts static splats every frame.',
+      inputSchema: {
+        type: 'object',
+        properties: { enabled: { type: 'boolean' }, speed: { type: 'number' } },
+        required: ['enabled']
+      },
+      run: (args) => {
+        if (!ctx.setAutoOrbit) return { ok: false, error: 'Camera unavailable' };
+        const speed = typeof args?.speed === 'number' && Number.isFinite(args.speed) ? args.speed : undefined;
+        return { ok: true, ...ctx.setAutoOrbit(args?.enabled === true, speed) };
       }
     },
     {

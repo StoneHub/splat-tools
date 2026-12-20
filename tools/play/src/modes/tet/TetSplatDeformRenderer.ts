@@ -4,6 +4,7 @@ import type { WebGPURenderer } from 'three/webgpu';
 import type { GPUBufferViewSlice } from 'nedo-web-sim';
 import { buildWebGPUPerspectiveMatrix } from '../../runtime/playRuntime';
 import { GpuSplatSortGather, uploadStorageBuffer } from '../../runtime/gpuSplatPipeline';
+import type { GpuPassTimer, SplatPassSlot } from '../../runtime/gpuPassTimer';
 import type { SplatTetBinding, TetCageData, TetSplatCloud } from './types';
 import { packRestCovariances } from './covarianceMath';
 import { TET_SPLAT_DEFORM_WGSL } from './tetDeformWgsl';
@@ -146,7 +147,8 @@ export class TetSplatDeformRenderer {
     camera: THREE.PerspectiveCamera,
     viewportWidth: number,
     viewportHeight: number,
-    options: TetSplatRenderOptions = {}
+    options: TetSplatRenderOptions = {},
+    timer?: GpuPassTimer<SplatPassSlot> | null
   ): void {
     if (this.disposed || this.splatCount === 0) return;
 
@@ -194,13 +196,21 @@ export class TetSplatDeformRenderer {
 
     this.device.queue.writeBuffer(this.deformUniformBuf, 0, this.deformUniformCpu);
 
-    const pass = encoder.beginComputePass({ label: 'play-tet-deform-sort-gather' });
+    const pass = encoder.beginComputePass({
+      label: 'play-tet-deform-sort-gather',
+      timestampWrites: timer?.writes('project')
+    });
     pass.setPipeline(this.deformPipeline);
     pass.setBindGroup(0, this.deformBindGroup);
     pass.dispatchWorkgroups(Math.ceil(this.paddedCount / 128));
 
-    this.sortGather.encodeSortAndGather(pass);
-    pass.end();
+    if (timer) {
+      pass.end();
+      this.sortGather.encodeTimedSortAndGather(encoder, timer);
+    } else {
+      this.sortGather.encodeSortAndGather(pass);
+      pass.end();
+    }
   }
 
   dispose(): void {

@@ -3,6 +3,7 @@ import type * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { buildWebGPUPerspectiveMatrix } from '../../runtime/playRuntime';
 import { GpuSplatSortGather } from '../../runtime/gpuSplatPipeline';
+import type { GpuPassTimer, SplatPassSlot } from '../../runtime/gpuPassTimer';
 import { CLOTH_PROJECT_WGSL } from './clothProjectWgsl';
 
 const projectPipelineCache = new WeakMap<GPUDevice, GPUComputePipeline>();
@@ -82,7 +83,8 @@ export class ClothSplatRenderer {
     encoder: GPUCommandEncoder,
     camera: THREE.PerspectiveCamera,
     viewportWidth: number,
-    viewportHeight: number
+    viewportHeight: number,
+    timer?: GpuPassTimer<SplatPassSlot> | null
   ): void {
     if (this.disposed || this.splatCount === 0) return;
 
@@ -105,13 +107,21 @@ export class ClothSplatRenderer {
 
     this.device.queue.writeBuffer(this.uniformBuf, 0, this.uniformCpu);
 
-    const pass = encoder.beginComputePass({ label: 'play-cloth-project-sort-gather' });
+    const pass = encoder.beginComputePass({
+      label: 'play-cloth-project-sort-gather',
+      timestampWrites: timer?.writes('project')
+    });
     pass.setPipeline(this.projectPipeline);
     pass.setBindGroup(0, this.projectBindGroup);
     pass.dispatchWorkgroups(Math.ceil(this.sortGather.paddedCount / 128));
 
-    this.sortGather.encodeSortAndGather(pass);
-    pass.end();
+    if (timer) {
+      pass.end();
+      this.sortGather.encodeTimedSortAndGather(encoder, timer);
+    } else {
+      this.sortGather.encodeSortAndGather(pass);
+      pass.end();
+    }
   }
 
   dispose(): void {

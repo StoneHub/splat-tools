@@ -369,5 +369,13 @@ describe('@splat-tools/play — lazy mode manager, teardown & command bus', () =
 
     const desktopForcedFp32 = selectWebGPUFeatures(allFeatures, 'desktop', 'fp32');
     expect(desktopForcedFp32).not.toContain('shader-f16');
+
+    // timestamp-query is requested only for the ?perf=1 timing readout
+    expect(desktopDefault).not.toContain('timestamp-query');
+    expect(selectWebGPUFeatures(allFeatures, 'desktop', null, true)).toContain('timestamp-query');
+    expect(selectWebGPUFeatures(allFeatures, 'mobile', null, true)).toContain('timestamp-query');
+    expect(selectWebGPUFeatures(new Set<string>(), 'desktop', null, true)).not.toContain(
+      'timestamp-query'
+    );
   });
 });

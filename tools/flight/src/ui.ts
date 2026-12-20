@@ -18,6 +18,7 @@ import { DEFAULT_ATELIER_LAYOUT, type GaussianSplatScene } from '../../play/src/
 import { generateAtelierSplatStage } from '../../play/src/splat/proceduralStage';
 import { parseDotSplat, parseSplatFile } from '../../play/src/splat/loaders';
 import { WebGPUSplatMesh } from '../../play/src/splat/WebGPUSplatMesh';
+import { FramePerf, isPerfRequested } from '../../play/src/runtime/framePerf';
 import {
   buildFlightDocumentFromDraft,
   buildPresetPoints,
@@ -175,6 +176,20 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
   let isPlaying = true;
   let playheadS = 0;
 
+  // Frame and sort timings; shown in the status line with `?perf=1` or `setPerfReadout`.
+  const perf = new FramePerf();
+  const perfRequested = isPerfRequested();
+  let perfReadout = perfRequested;
+  let tracksGpuDraw = false;
+  let statusBase = status3dEl.textContent ?? '';
+  const renderStatus3d = () => {
+    status3dEl.textContent = perfReadout ? [statusBase, ...perf.summary()].join(' · ') : statusBase;
+  };
+  const setStatus3d = (text: string) => {
+    statusBase = text;
+    renderStatus3d();
+  };
+
   let activeSceneName = 'Cirrus SR-22';
   let sr22Scene: GaussianSplatScene | null = null;
   let atelierScene: GaussianSplatScene | null = null;
@@ -330,7 +345,7 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-    status3dEl.textContent = `Exported ${filename} → File Tray`;
+    setStatus3d(`Exported ${filename} → File Tray`);
     return activeFlight;
   };
 
@@ -342,7 +357,7 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
       return;
     }
     if (typeof MediaRecorder === 'undefined' || !canvas3d.captureStream) {
-      status3dEl.textContent = 'MediaRecorder unavailable.';
+      setStatus3d('MediaRecorder unavailable.');
       return;
     }
     const stream = canvas3d.captureStream(60);
@@ -362,7 +377,7 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
       a.download = `${activeFlight.name ?? 'flight'}.webm`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      status3dEl.textContent = `Saved WebM (${(blob.size / 1024).toFixed(0)} KB)`;
+      setStatus3d(`Saved WebM (${(blob.size / 1024).toFixed(0)} KB)`);
     };
     mediaRecorder.start();
     recordBtn.textContent = 'Stop Rec';
@@ -389,7 +404,8 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
     if (splatMesh) {
       splatMesh.setScene(sceneData);
     }
-    status3dEl.textContent = `${name} · ${(sceneData.count / 1000).toFixed(0)}k splats · ${hull.triangleCount} hull tris`;
+    perf.reset();
+    setStatus3d(`${name} · ${(sceneData.count / 1000).toFixed(0)}k splats · ${hull.triangleCount} hull tris`);
     syncFlightState();
   };
 
@@ -418,7 +434,7 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
         sr22Scene ? 'sr-22.splat' : 'atelier.splat',
         sr22Scene ? 'sr22' : 'atelier'
       );
-      status3dEl.textContent = '2D Draw & Clearance active · 3D preview needs WebGPU (Chrome/Safari 26+)';
+      setStatus3d('2D Draw & Clearance active · 3D preview needs WebGPU (Chrome/Safari 26+)');
       return;
     }
 
@@ -429,7 +445,8 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
     renderer = new WebGPURenderer({
       canvas: canvas3d,
       antialias: true,
-      powerPreference: 'high-performance'
+      powerPreference: 'high-performance',
+      trackTimestamp: perfRequested
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height, false);
@@ -440,6 +457,8 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
       renderer.dispose();
       return;
     }
+    tracksGpuDraw =
+      (renderer.backend as unknown as { trackTimestamp?: boolean }).trackTimestamp === true;
 
     const threeScene = new THREE.Scene();
     threeScene.background = new THREE.Color(0x070b13);
@@ -460,6 +479,11 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
       depthBias: 0.00018,
       renderOrder: 20
     });
+    splatMesh.onSort = (sortMs, uploadBytes, thread) => {
+      perf.add(thread === 'worker' ? 'sortWorker' : 'sort', sortMs);
+      perf.count('sorts');
+      perf.count('sortUploadBytes', uploadBytes);
+    };
     threeScene.add(splatMesh.mesh);
 
     // Subtle ground reference grid + 3D flight path ribbon + camera/target markers
@@ -590,6 +614,49 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
               syncFlightState();
               return { ok: lifted.report.ok, safeHeight: heightMeters };
             }
+          },
+          {
+            name: 'getPerf',
+            title: 'Get Timings',
+            description:
+              'Return frame, CPU, sort and GPU draw timings in ms since the last reset. GPU timings need the page opened with ?perf=1.',
+            readOnly: true,
+            inputSchema: { type: 'object', properties: {} },
+            run: () => ({
+              ok: true,
+              scene: activeSceneName,
+              cameraMode,
+              isPlaying,
+              splatCount: splatMesh?.sceneData.count ?? null,
+              readout: perfReadout,
+              gpuDrawTimings: tracksGpuDraw,
+              ...perf.snapshot()
+            })
+          },
+          {
+            name: 'resetPerf',
+            title: 'Reset Timings',
+            description: 'Clear collected timings and start a new measurement window.',
+            inputSchema: { type: 'object', properties: {} },
+            run: () => {
+              perf.reset();
+              return { ok: true };
+            }
+          },
+          {
+            name: 'setPerfReadout',
+            title: 'Show Timings',
+            description: 'Show or hide the timing readout in the status line.',
+            inputSchema: {
+              type: 'object',
+              properties: { enabled: { type: 'boolean' } },
+              required: ['enabled']
+            },
+            run: (args) => {
+              perfReadout = args?.enabled === true;
+              renderStatus3d();
+              return { ok: true, readout: perfReadout };
+            }
           }
         ])
       );
@@ -606,11 +673,15 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
     resizeObserver.observe(stageEl);
 
     let lastNow = performance.now();
+    let readoutClock = lastNow;
+    let drawResolvePending = false;
     const animate = (now: number) => {
       if (disposed || !renderer || !splatMesh) return;
       rafId = requestAnimationFrame(animate);
       const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
       lastNow = now;
+      perf.frame(now);
+      const cpuStart = performance.now();
 
       if (isPlaying) {
         playheadS = (playheadS + dt / Math.max(1, durationSec)) % 1;
@@ -654,7 +725,31 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
         canvas3d.clientHeight * renderer.getPixelRatio(),
         false
       );
+      const stepEnd = performance.now();
       renderer.render(threeScene, camera);
+      const renderEnd = performance.now();
+      // `render` is the renderer.render() call, which also waits on the GPU when it is the bottleneck.
+      perf.add('step', stepEnd - cpuStart);
+      perf.add('render', renderEnd - stepEnd);
+      perf.add('cpu', renderEnd - cpuStart);
+
+      if (tracksGpuDraw && !drawResolvePending) {
+        // Resolves to the GPU time of the most recent frame's render passes.
+        drawResolvePending = true;
+        void renderer
+          .resolveTimestampsAsync('render')
+          .then((ms) => {
+            if (typeof ms === 'number') perf.add('gpuDraw', ms);
+          })
+          .catch(() => {})
+          .finally(() => {
+            drawResolvePending = false;
+          });
+      }
+      if (perfReadout && now - readoutClock >= 600) {
+        readoutClock = now;
+        renderStatus3d();
+      }
     };
     rafId = requestAnimationFrame(animate);
   };
@@ -662,12 +757,12 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
   // UI interactions
   const loadSplatFile = async (file: File) => {
     try {
-      status3dEl.textContent = `Parsing ${file.name}…`;
+      setStatus3d(`Parsing ${file.name}…`);
       const buf = await file.arrayBuffer();
       const parsed = parseSplatFile(buf, file.name, { normalize: true, flipY: true });
       setSceneAndShell(parsed, file.name.replace(/\.(ply|splat)$/i, ''), file.name, 'custom');
     } catch (err) {
-      status3dEl.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+      setStatus3d(`Load error: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -814,7 +909,7 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
       if (parsed.ok) {
         activeColliders = parsed.value;
         colliderJsonArea.value = txt;
-        status3dEl.textContent = activeSceneName + ' · ' + f.name + ' · ' + parsed.value.colliders.length + ' colliders';
+        setStatus3d(activeSceneName + ' · ' + f.name + ' · ' + parsed.value.colliders.length + ' colliders');
         syncFlightState();
       } else {
         clearanceEl.className = 'fl-pill clip';
@@ -849,7 +944,7 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
   void boot3D()
     .catch((err) => {
       if (!disposed) {
-        status3dEl.textContent = `3D init failed: ${err instanceof Error ? err.message : String(err)}`;
+        setStatus3d(`3D init failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     })
     .then(applyHandoff);

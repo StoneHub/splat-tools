@@ -5,6 +5,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { getWebGPUDevice } from 'nedo-web-sim/three';
 import { loadSameOriginNedoWeights, type ResolvedWeightsAsset } from '../stage/nedoWeights';
 import { patchSafariAtomicCasIfNeeded } from '../stage/safariWebGpuPatch';
+import { FramePerf, isPerfRequested } from './framePerf';
+import { GpuPassTimer, SPLAT_PASS_SLOTS, type SplatPassSlot } from './gpuPassTimer';
 
 export { loadSameOriginNedoWeights, type ResolvedWeightsAsset } from '../stage/nedoWeights';
 export { patchSafariAtomicCasIfNeeded } from '../stage/safariWebGpuPatch';
@@ -85,11 +87,13 @@ export function checkWebGPUComputeLimits(
  * Picks a minimal, stable set of WebGPU device features instead of requesting every
  * feature the adapter advertises. On mobile/Android, `shader-f16` is omitted by default
  * to avoid Adreno/Mali SPIR-V compiler crashes on tiled f16 GEMM compute shaders.
+ * `timing` adds `timestamp-query` for the `?perf=1` GPU pass timings.
  */
 export function selectWebGPUFeatures(
   adapterFeatures: { has(feature: string): boolean },
   profile: PlayGpuProfile,
-  precisionOverride?: 'f16' | 'fp32' | null
+  precisionOverride?: 'f16' | 'fp32' | null,
+  timing = false
 ): GPUFeatureName[] {
   const requested: GPUFeatureName[] = [];
   const allowF16 =
@@ -111,6 +115,7 @@ export function selectWebGPUFeatures(
     requested.push('core-features-and-limits' as GPUFeatureName);
   }
   if (allowF16) candidates.unshift('shader-f16');
+  if (timing) candidates.push('timestamp-query');
 
   for (const name of candidates) {
     if (adapterFeatures.has(name)) {
@@ -191,6 +196,14 @@ export class PlayRuntime {
   readonly lightsGroup: THREE.Group;
   readonly safariShimActive: boolean;
   readonly weightsAsset: ResolvedWeightsAsset;
+  /** Frame, sort and GPU pass timings; always collected, shown when `perfReadout` is on. */
+  readonly perf = new FramePerf();
+  /** Compute pass timer; present only on WebGPU with `?perf=1` and `timestamp-query` support. */
+  readonly gpuTimer: GpuPassTimer<SplatPassSlot> | null;
+  /** True when the renderer times its own passes (`gpuDraw`). */
+  readonly tracksGpuDraw: boolean;
+  /** Whether the status line shows the timing readout. */
+  perfReadout: boolean;
 
   private readonly ownsDevice: boolean;
   private readonly onWebGlContextLost: ((ev: Event) => void) | null;
@@ -211,6 +224,7 @@ export class PlayRuntime {
     safariShimActive: boolean;
     weightsAsset: ResolvedWeightsAsset;
     onWebGlContextLost: ((ev: Event) => void) | null;
+    perfRequested: boolean;
   }) {
     this.canvas = params.canvas;
     this.renderer = params.renderer;
@@ -226,6 +240,13 @@ export class PlayRuntime {
     this.safariShimActive = params.safariShimActive;
     this.weightsAsset = params.weightsAsset;
     this.onWebGlContextLost = params.onWebGlContextLost;
+    this.perfReadout = params.perfRequested;
+    this.gpuTimer =
+      params.perfRequested && params.device
+        ? GpuPassTimer.create(params.device, SPLAT_PASS_SLOTS)
+        : null;
+    this.tracksGpuDraw =
+      (params.renderer.backend as unknown as { trackTimestamp?: boolean }).trackTimestamp === true;
   }
 
   static async create(
@@ -239,6 +260,7 @@ export class PlayRuntime {
     const search = typeof window !== 'undefined' ? window.location.search : '';
     const params = new URLSearchParams(search);
     const gpuProfile = detectPlayGpuProfile(undefined, search);
+    const perfRequested = isPerfRequested(search);
     const isMobile = gpuProfile === 'mobile';
     const forceWebGL = options?.forceWebGL === true || params.get('backend')?.toLowerCase() === 'webgl';
     const rawPrecision = params.get('precision')?.toLowerCase();
@@ -277,7 +299,8 @@ export class PlayRuntime {
             const requiredFeatures = selectWebGPUFeatures(
               adapter.features,
               gpuProfile,
-              precisionOverride
+              precisionOverride,
+              perfRequested
             );
             const requiredLimits: Record<string, number> = {
               maxStorageBuffersPerShaderStage: MIN_NEDO_WEBGPU_LIMITS.maxStorageBuffersPerShaderStage,
@@ -298,7 +321,8 @@ export class PlayRuntime {
               device: acquiredDevice,
               antialias: !isMobile,
               powerPreference: 'high-performance',
-              outputBufferType: isMobile ? THREE.UnsignedByteType : THREE.HalfFloatType
+              outputBufferType: isMobile ? THREE.UnsignedByteType : THREE.HalfFloatType,
+              trackTimestamp: perfRequested
             });
             candidateRenderer.setPixelRatio(
               Math.min(window.devicePixelRatio || 1, isMobile ? mobilePixelRatioCap : 2)
@@ -483,7 +507,8 @@ export class PlayRuntime {
       lightsGroup,
       safariShimActive,
       weightsAsset,
-      onWebGlContextLost
+      onWebGlContextLost,
+      perfRequested
     });
     runtimeRef = rt;
     return rt;
@@ -534,6 +559,7 @@ export class PlayRuntime {
       this.canvas.removeEventListener('webglcontextlost', this.onWebGlContextLost, false);
     }
     this.orbit.dispose();
+    this.gpuTimer?.dispose();
     this.scene.remove(this.lightsGroup);
     this.renderer.dispose();
     if (this.ownsDevice && this.device) {

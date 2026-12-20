@@ -11,6 +11,10 @@ import {
   dot,
   exp,
   float,
+  floor,
+  fract,
+  int,
+  ivec2,
   length,
   max,
   min,
@@ -18,6 +22,7 @@ import {
   positionLocal,
   select,
   sqrt,
+  textureLoad,
   uniform,
   varying,
   vec2,
@@ -25,7 +30,8 @@ import {
   vec4,
 } from 'three/tsl';
 import type { GaussianSplatScene } from './types';
-import { SplatDepthSorter } from './SplatDepthSorter';
+import { SplatDepthSorter, type SplatSortThread } from './SplatDepthSorter';
+import { SPLAT_TEXELS, packSplatData } from './splatDataTexture';
 
 export interface WebGPUSplatOptions {
   /** Multiplier on splat covariance scales (default 1.0). */
@@ -38,6 +44,8 @@ export interface WebGPUSplatOptions {
   renderOrder?: number;
   /** Maximum per-splat screen radius in pixels to cap mobile fill-rate spikes (default 420). */
   maxRadiusPx?: number;
+  /** Largest texture dimension the device supports (default 8192, the WebGPU baseline). */
+  maxTextureSize?: number;
 }
 
 /**
@@ -52,18 +60,24 @@ export interface WebGPUSplatOptions {
  *   - Splats IN FRONT OF live cloth/paper pass depth test and alpha-blend with full Gaussian feathering
  *     over the cloth (e.g., foreground marble column occluding a silk sheet draping behind it!).
  *   - Back-to-front 16-bit bucket sorting handles splat-over-splat transparency cleanly.
+ *
+ * Data layout:
+ * - Per-splat data (center, covariance, color, opacity) lives in one float texture written once
+ *   per scene (`splatDataTexture.ts`), read in the vertex stage on both WebGPU and WebGL2.
+ * - Draw order is one `uint32` per instance (`aOrder`), sorted in a Web Worker
+ *   (`SplatDepthSorter`). A re-sort uploads 4 bytes per splat and nothing else.
  */
 export class WebGPUSplatMesh {
   public readonly mesh: THREE.Mesh;
   public readonly geometry: THREE.InstancedBufferGeometry;
-  public readonly material: MeshBasicNodeMaterial;
+  public material: MeshBasicNodeMaterial;
   public sceneData: GaussianSplatScene;
 
-  private sorter: SplatDepthSorter;
-  private centerAttr: THREE.InstancedBufferAttribute;
-  private colorOpacityAttr: THREE.InstancedBufferAttribute;
-  private covAAttr: THREE.InstancedBufferAttribute;
-  private covBAttr: THREE.InstancedBufferAttribute;
+  private sorter!: SplatDepthSorter;
+  private orderAttr!: THREE.InstancedBufferAttribute;
+  private dataTexture!: THREE.DataTexture;
+  private dataWidthShift = 12;
+  private readonly maxTextureSize: number;
 
   // TSL uniforms updated each frame from camera + UI
   private readonly uViewRow0 = uniform(new THREE.Vector3(1, 0, 0));
@@ -82,6 +96,15 @@ export class WebGPUSplatMesh {
   private readonly tmpCamPos = new THREE.Vector3();
   private lastSortMs = 0;
 
+  /** Bytes uploaded after every re-sort: one `uint32` index per splat. */
+  public get sortUploadBytes(): number {
+    return this.sceneData.count * 4;
+  }
+
+  /** Called after each re-sort with how long it took, where it ran, and the bytes it uploads. */
+  public onSort: ((sortMs: number, uploadBytes: number, thread: SplatSortThread) => void) | null =
+    null;
+
   constructor(sceneData: GaussianSplatScene, options: WebGPUSplatOptions = {}) {
     this.sceneData = sceneData;
     this.uSplatScale.value = options.splatScale ?? 1.0;
@@ -89,7 +112,7 @@ export class WebGPUSplatMesh {
     this.uDepthBias.value = options.depthBias ?? 0.0;
     this.uMaxRadiusPx.value = options.maxRadiusPx ?? 420.0;
 
-    this.sorter = new SplatDepthSorter(sceneData);
+    this.maxTextureSize = options.maxTextureSize ?? 8192;
 
     // Base unit quad [-1, 1]^2 (2 triangles, 4 vertices)
     this.geometry = new THREE.InstancedBufferGeometry();
@@ -102,26 +125,7 @@ export class WebGPUSplatMesh {
     this.geometry.setAttribute('position', new THREE.BufferAttribute(quadPos, 3));
     this.geometry.setIndex([0, 1, 2, 0, 2, 3]);
 
-    // Convert initial sRGB colors to linear for physically consistent WebGPU tone mapping
-    this.convertSorterColorsToLinear();
-
-    this.centerAttr = new THREE.InstancedBufferAttribute(this.sorter.outCenters, 3);
-    this.colorOpacityAttr = new THREE.InstancedBufferAttribute(this.sorter.outColorOpacity, 4);
-    this.covAAttr = new THREE.InstancedBufferAttribute(this.sorter.outCovA, 3);
-    this.covBAttr = new THREE.InstancedBufferAttribute(this.sorter.outCovB, 3);
-
-    this.centerAttr.setUsage(THREE.DynamicDrawUsage);
-    this.colorOpacityAttr.setUsage(THREE.DynamicDrawUsage);
-    this.covAAttr.setUsage(THREE.DynamicDrawUsage);
-    this.covBAttr.setUsage(THREE.DynamicDrawUsage);
-
-    this.geometry.setAttribute('aCenter', this.centerAttr);
-    this.geometry.setAttribute('aColorOpacity', this.colorOpacityAttr);
-    this.geometry.setAttribute('aCovA', this.covAAttr);
-    this.geometry.setAttribute('aCovB', this.covBAttr);
-    this.geometry.instanceCount = sceneData.count;
-
-    // Build TSL EWA Gaussian Splatting Material
+    this.bindScene(sceneData);
     this.material = this.createMaterial();
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
@@ -132,19 +136,33 @@ export class WebGPUSplatMesh {
     this.mesh.receiveShadow = false;
   }
 
-  /**
-   * Converts the sorter's internal sRGB color buffer to linear RGB once after loading,
-   * so colors render accurately under WebGPURenderer ACESFilmic/AgX tone mapping + sRGB output.
-   */
-  private convertSorterColorsToLinear(): void {
-    const src = (this.sorter as unknown as { srcColorOpacity: Float32Array }).srcColorOpacity;
-    const count = this.sceneData.count;
-    for (let i = 0; i < count; i++) {
-      const i4 = i * 4;
-      src[i4] = srgbToLinear(src[i4]);
-      src[i4 + 1] = srgbToLinear(src[i4 + 1]);
-      src[i4 + 2] = srgbToLinear(src[i4 + 2]);
-    }
+  /** Uploads a scene's static splat data and starts a sorter for it. */
+  private bindScene(sceneData: GaussianSplatScene): void {
+    const packed = packSplatData(sceneData, this.maxTextureSize);
+    const texture = new THREE.DataTexture(
+      packed.data,
+      packed.width,
+      packed.height,
+      THREE.RGBAFormat,
+      THREE.FloatType
+    );
+    texture.minFilter = THREE.NearestFilter;
+    texture.magFilter = THREE.NearestFilter;
+    texture.generateMipmaps = false;
+    texture.needsUpdate = true;
+    this.dataTexture = texture;
+    this.dataWidthShift = packed.widthShift;
+
+    this.sorter = new SplatDepthSorter(sceneData.positions, sceneData.count);
+    this.sorter.onSorted = (ms, thread) => {
+      this.lastSortMs = ms;
+      this.onSort?.(ms, this.sortUploadBytes, thread);
+    };
+
+    this.orderAttr = new THREE.InstancedBufferAttribute(this.sorter.order, 1);
+    this.orderAttr.setUsage(THREE.DynamicDrawUsage);
+    this.geometry.setAttribute('aOrder', this.orderAttr);
+    this.geometry.instanceCount = sceneData.count;
   }
 
   private createMaterial(): MeshBasicNodeMaterial {
@@ -157,10 +175,23 @@ export class WebGPUSplatMesh {
     material.blending = THREE.NormalBlending;
     material.toneMapped = true;
 
-    const aCenter = attribute('aCenter', 'vec3');
-    const aColorOpacity = attribute('aColorOpacity', 'vec4');
-    const aCovA = attribute('aCovA', 'vec3');
-    const aCovB = attribute('aCovB', 'vec3');
+    // Fetch this instance's splat from the data texture (layout in `splatDataTexture.ts`).
+    const dataTexture = this.dataTexture;
+    const widthShift = this.dataWidthShift;
+    const widthMask = (1 << widthShift) - 1;
+    const firstTexel = int(attribute('aOrder', 'uint')).mul(SPLAT_TEXELS);
+    const fetchTexel = (k: number) => {
+      const t = firstTexel.add(k);
+      return textureLoad(dataTexture, ivec2(t.bitAnd(widthMask), t.shiftRight(widthShift)));
+    };
+    const texel0 = fetchTexel(0);
+    const texel1 = fetchTexel(1);
+    const texel2 = fetchTexel(2);
+    const aCenter = texel0.xyz;
+    const aCovA = vec3(texel0.w, texel1.x, texel1.y);
+    const aCovB = vec3(texel1.z, texel1.w, texel2.x);
+    // texel2.w = round(opacity * 1023) + blue
+    const aColorOpacity = vec4(texel2.y, texel2.z, fract(texel2.w), floor(texel2.w).div(1023.0));
 
     const vQuad = varying(vec2(0.0, 0.0), 'vSplatQuad');
     const vColorOpacity = varying(vec4(1.0, 1.0, 1.0, 1.0), 'vSplatColorOpacity');
@@ -356,45 +387,31 @@ export class WebGPUSplatMesh {
     this.tmpForward.set(-e[2], -e[6], -e[10]).normalize();
     this.tmpCamPos.setFromMatrixPosition(camera.matrixWorld);
 
-    const t0 = performance.now();
-    const sorted = this.sorter.sortIfNeeded(
+    const orderChanged = this.sorter.update(
       [this.tmpForward.x, this.tmpForward.y, this.tmpForward.z],
       [this.tmpCamPos.x, this.tmpCamPos.y, this.tmpCamPos.z],
       forceSort,
     );
-    if (sorted) {
-      this.lastSortMs = performance.now() - t0;
-      this.centerAttr.needsUpdate = true;
-      this.colorOpacityAttr.needsUpdate = true;
-      this.covAAttr.needsUpdate = true;
-      this.covBAttr.needsUpdate = true;
-    }
+    if (orderChanged) this.orderAttr.needsUpdate = true;
   }
 
   /**
    * Hot-swaps the loaded Gaussian Splat scene (e.g. after dropping a `.ply` / `.splat` file).
    */
   public setScene(sceneData: GaussianSplatScene): void {
+    const oldTexture = this.dataTexture;
+    const oldMaterial = this.material;
+    this.sorter.dispose();
+
     this.sceneData = sceneData;
-    this.sorter = new SplatDepthSorter(sceneData);
-    this.convertSorterColorsToLinear();
-
-    this.centerAttr = new THREE.InstancedBufferAttribute(this.sorter.outCenters, 3);
-    this.colorOpacityAttr = new THREE.InstancedBufferAttribute(this.sorter.outColorOpacity, 4);
-    this.covAAttr = new THREE.InstancedBufferAttribute(this.sorter.outCovA, 3);
-    this.covBAttr = new THREE.InstancedBufferAttribute(this.sorter.outCovB, 3);
-
-    this.centerAttr.setUsage(THREE.DynamicDrawUsage);
-    this.colorOpacityAttr.setUsage(THREE.DynamicDrawUsage);
-    this.covAAttr.setUsage(THREE.DynamicDrawUsage);
-    this.covBAttr.setUsage(THREE.DynamicDrawUsage);
-
-    this.geometry.setAttribute('aCenter', this.centerAttr);
-    this.geometry.setAttribute('aColorOpacity', this.colorOpacityAttr);
-    this.geometry.setAttribute('aCovA', this.covAAttr);
-    this.geometry.setAttribute('aCovB', this.covBAttr);
-    this.geometry.instanceCount = sceneData.count;
+    this.bindScene(sceneData);
+    // The texture size is baked into the shader, so each scene gets its own material.
+    this.material = this.createMaterial();
+    this.mesh.material = this.material;
     this.mesh.name = `WebGPUSplatMesh(${sceneData.name})`;
+
+    oldMaterial.dispose();
+    oldTexture.dispose();
   }
 
   public setSplatScale(scale: number): void {
@@ -414,12 +431,9 @@ export class WebGPUSplatMesh {
   }
 
   public dispose(): void {
+    this.sorter.dispose();
     this.geometry.dispose();
     this.material.dispose();
+    this.dataTexture.dispose();
   }
-}
-
-function srgbToLinear(c: number): number {
-  const clamped = c < 0 ? 0 : c > 1 ? 1 : c;
-  return clamped <= 0.04045 ? clamped / 12.92 : Math.pow((clamped + 0.055) / 1.055, 2.4);
 }
