@@ -479,8 +479,8 @@ export function mountFlightTool(container: HTMLElement, host?: FlightHostContext
       depthBias: 0.00018,
       renderOrder: 20
     });
-    splatMesh.onSort = (sortMs, uploadBytes) => {
-      perf.add('sort', sortMs);
+    splatMesh.onSort = (sortMs, uploadBytes, thread) => {
+      perf.add(thread === 'worker' ? 'sortWorker' : 'sort', sortMs);
       perf.count('sorts');
       perf.count('sortUploadBytes', uploadBytes);
     };

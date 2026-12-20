@@ -136,7 +136,10 @@ export class FramePerf {
     const parts: string[] = [];
     if (ms.frame) parts.push(`frame ${fmt(ms.frame.avg)} ms p95 ${fmt(ms.frame.p95)}`);
     if (ms.cpu) parts.push(`cpu ${fmt(ms.cpu.avg)}`);
-    if (ms.sort) parts.push(`sort ${fmt(ms.sort.avg)} ×${Math.round(perSecond.sorts ?? 0)}/s`);
+    // `sort` blocks the frame; `sortWorker` runs beside it.
+    const sortRate = `×${Math.round(perSecond.sorts ?? 0)}/s`;
+    if (ms.sortWorker) parts.push(`sort ${fmt(ms.sortWorker.avg)} in worker ${sortRate}`);
+    else if (ms.sort) parts.push(`sort ${fmt(ms.sort.avg)} ${sortRate}`);
     if (ms.gpuSort) parts.push(`gpu sort ${fmt(ms.gpuSort.avg)}`);
     if (ms.gpuDraw) parts.push(`gpu draw ${fmt(ms.gpuDraw.avg)}`);
     return parts;

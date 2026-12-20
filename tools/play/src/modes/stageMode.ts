@@ -164,8 +164,8 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
     renderOrder: 20,
     maxRadiusPx: maxSplatRadiusPx
   });
-  splatStage.onSort = (sortMs, uploadBytes) => {
-    runtime.perf.add('sort', sortMs);
+  splatStage.onSort = (sortMs, uploadBytes, thread) => {
+    runtime.perf.add(thread === 'worker' ? 'sortWorker' : 'sort', sortMs);
     runtime.perf.count('sorts');
     runtime.perf.count('sortUploadBytes', uploadBytes);
   };

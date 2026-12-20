@@ -146,7 +146,7 @@ const rows = results.map((r) => {
     ms(r, 'step'),
     ms(r, 'render'),
     ms(r, 'sort'),
-    ms(r, 'sort', 'p95'),
+    ms(r, 'sortWorker'),
     r.perSecond?.sorts ? r.perSecond.sorts.toFixed(0) : '–',
     upload ? (upload / 1048576).toFixed(0) : '–',
     ms(r, 'gpuProject'),
@@ -160,7 +160,7 @@ const rows = results.map((r) => {
 const table = [
   `Chromium ${version}, 1440×900 at 2x, ${capped ? 'vsync on' : 'frame-rate cap off'}, ${seconds} s per case. Times in ms.`,
   '',
-  '| Case | Splats | fps | Frame | Frame p95 | Step | Render call | CPU sort | CPU sort p95 | Sorts/s | Upload MB/s | GPU project | GPU sort | GPU gather | GPU draw |',
+  '| Case | Splats | fps | Frame | Frame p95 | Step | Render call | Sort on main thread | Sort in worker | Sorts/s | Upload MB/s | GPU project | GPU sort | GPU gather | GPU draw |',
   '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
   ...rows
 ].join('\n');
