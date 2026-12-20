@@ -529,7 +529,8 @@ export async function createTetMode(host: PlayModeHost): Promise<PlayModeControl
         camera,
         viewportWidth,
         viewportHeight,
-        renderOptions
+        renderOptions,
+        runtime.gpuTimer
       );
 
       device.queue.submit([encoder.finish()]);

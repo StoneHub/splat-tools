@@ -82,6 +82,14 @@ export class WebGPUSplatMesh {
   private readonly tmpCamPos = new THREE.Vector3();
   private lastSortMs = 0;
 
+  /** Bytes of instance data re-uploaded after every re-sort (13 floats per splat). */
+  public get sortUploadBytes(): number {
+    return this.sceneData.count * 13 * 4;
+  }
+
+  /** Called after each re-sort with the main-thread time it took. */
+  public onSort: ((sortMs: number, uploadBytes: number) => void) | null = null;
+
   constructor(sceneData: GaussianSplatScene, options: WebGPUSplatOptions = {}) {
     this.sceneData = sceneData;
     this.uSplatScale.value = options.splatScale ?? 1.0;
@@ -368,6 +376,7 @@ export class WebGPUSplatMesh {
       this.colorOpacityAttr.needsUpdate = true;
       this.covAAttr.needsUpdate = true;
       this.covBAttr.needsUpdate = true;
+      this.onSort?.(this.lastSortMs, this.sortUploadBytes);
     }
   }
 

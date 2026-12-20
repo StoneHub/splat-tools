@@ -19,6 +19,7 @@ import {
 } from 'three/tsl';
 import { BITONIC_SORT_WGSL } from './bitonicSortWgsl';
 import { SPLAT_GATHER_WGSL } from './splatGatherWgsl';
+import type { GpuPassTimer, SplatPassSlot } from './gpuPassTimer';
 
 export const PROJECTED_SPLAT_BYTES = 48; // 3 x vec4<f32>
 
@@ -344,6 +345,28 @@ export class GpuSplatSortGather {
   }
 
   encodeSortAndGather(pass: GPUComputePassEncoder): void {
+    this.encodeSort(pass);
+    this.encodeGather(pass);
+  }
+
+  /** Sort and gather in their own passes, so the timer measures the sort alone. */
+  encodeTimedSortAndGather(encoder: GPUCommandEncoder, timer: GpuPassTimer<SplatPassSlot>): void {
+    if (this.disposed || this.splatCount === 0) return;
+    const sortPass = encoder.beginComputePass({
+      label: 'play-splat-sort',
+      timestampWrites: timer.writes('sort')
+    });
+    this.encodeSort(sortPass);
+    sortPass.end();
+    const gatherPass = encoder.beginComputePass({
+      label: 'play-splat-gather',
+      timestampWrites: timer.writes('gather')
+    });
+    this.encodeGather(gatherPass);
+    gatherPass.end();
+  }
+
+  encodeSort(pass: GPUComputePassEncoder): void {
     if (this.disposed || this.splatCount === 0) return;
 
     const blockWorkgroups = this.paddedCount / 512;
@@ -365,7 +388,10 @@ export class GpuSplatSortGather {
         pass.dispatchWorkgroups(blockWorkgroups);
       }
     }
+  }
 
+  encodeGather(pass: GPUComputePassEncoder): void {
+    if (this.disposed || this.splatCount === 0) return;
     pass.setPipeline(this.pipelines.gather);
     pass.setBindGroup(0, this.gatherBindGroup);
     pass.dispatchWorkgroups(Math.ceil(this.splatCount / 128));

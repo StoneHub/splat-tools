@@ -9,6 +9,7 @@ import {
 import { PlayRuntime } from './runtime/playRuntime';
 import { PlayModeManager } from './runtime/modeManager';
 import { createPlayCommandRegistry } from './runtime/playCommands';
+import { SPLAT_PASS_SERIES, type SplatPassSlot } from './runtime/gpuPassTimer';
 import '@splat-tools/ui';
 
 export interface PlayHostContext {
@@ -200,6 +201,7 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
     if (!active) return;
     const parts = [...active.getStatusParts()];
     if (lastFpsText) parts.push(lastFpsText);
+    if (runtime?.perfReadout) parts.push(...runtime.perf.summary());
     setStatus(parts.join(' · '));
   };
 
@@ -392,6 +394,7 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
         onModeChanged: (modeId, controller) => {
           if (controller && !isStale()) {
             setActiveModeButtons(modeId);
+            rt.perf.reset();
             updateStatusWithFps();
           }
         },
@@ -417,7 +420,24 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
           backendKind: rt.backendKind,
           gpuProfile: rt.gpuProfile,
           fallbackReason: rt.fallbackReason
-        })
+        }),
+        getPerf: () => ({
+          readout: rt.perfReadout,
+          gpuPassTimings: rt.gpuTimer !== null,
+          gpuDrawTimings: rt.tracksGpuDraw,
+          ...rt.perf.snapshot()
+        }),
+        resetPerf: () => rt.perf.reset(),
+        setPerfReadout: (enabled) => {
+          rt.perfReadout = enabled;
+          updateStatusWithFps();
+          return rt.perfReadout;
+        },
+        setAutoOrbit: (enabled, speed) => {
+          rt.orbit.autoRotate = enabled;
+          if (speed !== undefined) rt.orbit.autoRotateSpeed = speed;
+          return { enabled: rt.orbit.autoRotate, speed: rt.orbit.autoRotateSpeed };
+        }
       });
       if (host) unregisterCommands = host.registerToolCommands('play', commands);
 
@@ -463,12 +483,16 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
       let lastTime = performance.now();
       let frameCount = 0;
       let fpsClock = lastTime;
+      let drawResolvePending = false;
+      const onGpuPass = (slot: SplatPassSlot, ms: number) => rt.perf.add(SPLAT_PASS_SERIES[slot], ms);
 
       const animate = (now: number) => {
         if (isStale() || !runtime) return;
         rafId = requestAnimationFrame(animate);
         const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
         lastTime = now;
+        rt.perf.frame(now);
+        const cpuStart = performance.now();
 
         try {
           runtime.orbit.update();
@@ -476,7 +500,28 @@ export function mountPlayTool(container: HTMLElement, host?: PlayHostContext): (
           if (active) {
             active.stepFrame(dt, runtime.viewportWidth, runtime.viewportHeight);
           }
+          const stepEnd = performance.now();
           runtime.renderer.render(runtime.scene, runtime.camera);
+          const renderEnd = performance.now();
+          // `step` is physics, sort and compute encoding; `render` is the renderer.render() call,
+          // which also waits on the GPU when it is the bottleneck.
+          rt.perf.add('step', stepEnd - cpuStart);
+          rt.perf.add('render', renderEnd - stepEnd);
+          rt.perf.add('cpu', renderEnd - cpuStart);
+          rt.gpuTimer?.collect(onGpuPass);
+          if (rt.tracksGpuDraw && !drawResolvePending) {
+            // Resolves to the GPU time of the most recent frame's render passes.
+            drawResolvePending = true;
+            void runtime.renderer
+              .resolveTimestampsAsync('render')
+              .then((ms) => {
+                if (typeof ms === 'number') rt.perf.add('gpuDraw', ms);
+              })
+              .catch(() => {})
+              .finally(() => {
+                drawResolvePending = false;
+              });
+          }
         } catch (frameErr) {
           cancelAnimationFrame(rafId);
           rafId = 0;

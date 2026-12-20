@@ -608,7 +608,7 @@ export async function createClothMode(host: PlayModeHost): Promise<PlayModeContr
           keyLightDir: KEY_LIGHT_DIR,
           fillLightDir: FILL_LIGHT_DIR
         });
-        splatRenderer?.encodeUpdate(encoder, camera, viewportWidth, viewportHeight);
+        splatRenderer?.encodeUpdate(encoder, camera, viewportWidth, viewportHeight, runtime.gpuTimer);
       }
 
       if (params.showWireframe && wireBinding) {

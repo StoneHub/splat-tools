@@ -164,6 +164,11 @@ export async function createStageMode(host: PlayModeHost): Promise<PlayModeContr
     renderOrder: 20,
     maxRadiusPx: maxSplatRadiusPx
   });
+  splatStage.onSort = (sortMs, uploadBytes) => {
+    runtime.perf.add('sort', sortMs);
+    runtime.perf.count('sorts');
+    runtime.perf.count('sortUploadBytes', uploadBytes);
+  };
 
   host.setStatus('Building NeDO stage physics…');
   let stage: NedoDynamicStage;
