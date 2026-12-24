@@ -29,7 +29,8 @@ jobs:
           cache: npm
 
       - run: npm ci
-      - run: npm test -- --testTimeout=30000
+      - run: npm run test:flight-cli
+      - run: npx vitest run --testTimeout=30000
       - run: npm run build
       - run: npm run size
 

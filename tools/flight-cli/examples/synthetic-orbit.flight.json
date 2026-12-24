@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "synthetic-orbit",
+  "duration": 12,
+  "fps": 30,
+  "size": [1600, 1000],
+  "fov": 55,
+  "track": { "circle": { "center": [3, 0], "radius": 6, "startDeg": 0, "clockwise": false } },
+  "height": { "mode": "aboveGround", "value": 5 },
+  "look": { "mode": "subject", "target": [3, 1, 0] }
+}

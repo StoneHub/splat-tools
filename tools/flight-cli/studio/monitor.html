@@ -1,0 +1,431 @@
+<!doctype html>
+<!--
+  The studio's live monitor: the real splat, drawn by the same viewer the recorder uses (src/render/page.html), but
+  for looking at, not for recording. studio/monitor.mjs puts this page in a same-origin iframe and drives it
+  directly through window.__monitor. Nothing here is used by `flight record`.
+
+  Differences from the recorder's page:
+    - it draws only when the pose, the size or the splat order changes (an idle page uses no GPU);
+    - the picture is letterboxed to the flight's aspect and drawn with a capped number of pixels while the camera
+      moves (see RATIO below), then once more at the display's own resolution when it comes to rest;
+    - it reports progress and errors to the host and never takes input (the parent page owns keys and mouse);
+    - it can draw a second, small view of the same splat from another pose (the inset: see INSET below).
+
+  Options come from the host (frameElement.__monitorHost.options) or, opened on its own, from the query:
+    content=<url of the splat>  [flip=-1,-1,1]  [renderer=webgl|webgpu]  [aspect=1.6]  [ratio=1.5]  [still=2]  [pixels=1.75]
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>splat-flight monitor</title>
+<link rel="stylesheet" href="/viewer/index.css">
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #000; }
+  #stage { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; background: #000; }
+  #stage canvas { pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script type="module">
+const host = window.frameElement?.__monitorHost ?? null;
+const q = new URLSearchParams(location.search);
+const opt = host?.options ?? {
+  content: q.get('content'), flip: q.get('flip')?.split(',').map(Number) ?? null, renderer: q.get('renderer') ?? 'webgl',
+  aspect: Number(q.get('aspect')) || 1.6, ratio: Number(q.get('ratio')) || undefined, still: Number(q.get('still')) || undefined,
+  pixels: Number(q.get('pixels')) || undefined,
+};
+const stage = document.getElementById('stage');
+
+const M = window.__monitor = {
+  status: 'loading', progress: 0, error: null, info: null, pose: null, defaultPose: null,
+  frames: 0,                      // frames drawn to the screen since the page loaded
+  // RATIO: canvas pixels per CSS pixel. Measured on Belle View Falls (4.7M splats) in a visible 1100 x 690 monitor at
+  // device pixel ratio 2, flying the example path (the Mac was busy with other work, so these are low, not best, figures):
+  //   ratio          1      1.25    1.5        2
+  //   Chrome 158     47     46      39 to 42   35
+  //   WebKit 27.2    40     42      38 to 41   36 to 39, and 19 with 200 ms hitches in one run of three
+  // Up to about 1.7 million pixels the cost is flat (something other than filling pixels sets the frame rate); at 3 million it
+  // costs a tenth and is sometimes unstable. So while the camera moves the canvas holds at most `movingPixels` (and at
+  // most ratio `moving`), and when it comes to rest it is drawn once more at the display's own ratio.
+  // `slow` is the governor: a second of movement under 26 frames a second takes 30 % of the pixels away.
+  ratio: { moving: opt.ratio > 0 ? opt.ratio : 1.5, still: opt.still > 0 ? opt.still : 2, movingPixels: (opt.pixels > 0 ? opt.pixels : 1.75) * 1e6, stillPixels: 8e6, slow: 1, now: 0 },
+};
+const emit = (name, data) => { try { host?.emit(name, data); } catch (e) { console.error('monitor host:', e); } };
+let failed = false;
+const fail = (e) => {
+  if (failed) return;
+  failed = true;
+  M.status = 'error'; M.error = String(e?.message || e);
+  console.error('monitor:', M.error);
+  emit('error', M.error);
+};
+// A stray error while the splat loads means it will not load; once the picture is up it is only logged.
+const stray = e => { if (M.status === 'loading' && !/ResizeObserver/.test(String(e?.message || e))) fail(e); };
+window.addEventListener('error', e => stray(e.error || e.message));
+window.addEventListener('unhandledrejection', e => stray(e.reason));
+
+// ---- layout: the picture is the largest box of the flight's aspect that fits, centred; the canvas behind it holds
+// `ratio` pixels per CSS pixel. The viewer sizes its canvas from the stage's CSS size times its own pixel ratio, so
+// the stage is laid out smaller (or larger) by the right factor and scaled back with a transform.
+let aspect = opt.aspect > 0 ? opt.aspect : 1.6, moving = false, box = { w: 0, h: 0, pw: 0, ph: 0 };
+const nativeRatio = () => {      // what the viewer multiplies CSS pixels by (its canvasPixelRatio)
+  const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+  return Math.min((mobile ? 1080 : 2160) / Math.min(screen.width, screen.height), window.devicePixelRatio) || 1;
+};
+let requestDraw = () => {};
+function layout() {
+  const W = document.documentElement.clientWidth, H = document.documentElement.clientHeight;
+  if (!W || !H) return;                                   // hidden: keep the last size
+  let w = W, h = W / aspect;
+  if (h > H) { h = H; w = H * aspect; }
+  const dpr = window.devicePixelRatio || 1, native = nativeRatio();
+  const budget = moving ? M.ratio.movingPixels * M.ratio.slow : M.ratio.stillPixels;
+  const ratio = Math.max(0.5, Math.min(moving ? M.ratio.moving : M.ratio.still, Math.max(dpr, 1), Math.sqrt(budget / (w * h))));
+  const pw = Math.max(2, Math.round(w * ratio)), ph = Math.max(2, Math.round(pw / aspect));
+  if (pw === box.pw && ph === box.ph && w === box.w && h === box.h && W === box.W && H === box.H) return;
+  box = { w, h, pw, ph, W, H };
+  M.ratio.now = pw / w;
+  const cw = (pw - 0.25) / native, ch = (ph - 0.25) / native;       // the viewer rounds up to whole pixels
+  stage.style.width = `${cw}px`; stage.style.height = `${ch}px`;
+  stage.style.transform = `translate(${(W - w) / 2}px, ${(H - h) / 2}px) scale(${w / cw}, ${h / ch})`;
+  requestDraw();
+}
+layout();
+new ResizeObserver(layout).observe(document.documentElement);
+window.addEventListener('resize', layout);                 // a zoom or a move to another display changes the pixel ratio only
+
+let onAspect = () => {};
+M.setAspect = a => { if (a > 0 && Number.isFinite(a) && a !== aspect) { aspect = a; layout(); onAspect(); } };
+M.setRatio = ({ moving: m, still: s, movingPixels: px } = {}) => {
+  if (m > 0) M.ratio.moving = m;
+  if (s > 0) M.ratio.still = s;
+  if (px > 0) M.ratio.movingPixels = px;
+  M.ratio.slow = 1;
+  layout();
+};
+const vec = (a, name) => {
+  if (!Array.isArray(a) || a.length !== 3 || !a.every(Number.isFinite)) throw new Error(`pose.${name} must be [x, y, z]`);
+  return [a[0], a[1], a[2]];
+};
+let lastMove = 0;
+M.setPose = (pose) => {
+  const fov = Number(pose.fov);
+  if (!(fov > 0 && fov < 180)) throw new Error('pose.fov must be horizontal degrees in (0, 180)');
+  const next = { p: vec(pose.p, 'p'), t: vec(pose.t, 't'), fov }, was = M.pose;
+  if (was && was.fov === fov && was.p.every((v, i) => v === next.p[i]) && was.t.every((v, i) => v === next.t[i])) return;
+  M.pose = next;
+  if (was) { lastMove = performance.now(); if (!moving) { moving = true; layout(); } }      // the first pose is not a move
+  requestDraw();
+};
+
+const settings = {      // plain output, as the recorder: no tonemapping, no post effects, black background, no animation
+  version: 2, tonemapping: 'none', highPrecisionRendering: false, background: { color: [0, 0, 0] },
+  postEffectSettings: {
+    sharpness: { enabled: false, amount: 0 }, bloom: { enabled: false, intensity: 0.1, blurLevel: 2 },
+    grading: { enabled: false, brightness: 1, contrast: 1, saturation: 1, tint: [1, 1, 1] },
+    vignette: { enabled: false, intensity: 0.5, inner: 0.3, outer: 0.75, curvature: 1 }, fringing: { enabled: false, intensity: 0.5 },
+  },
+  animTracks: [], cameras: [], annotations: [], startMode: 'default',
+};
+
+try {
+  if (!opt.content) throw new Error('There is no splat to show.');
+  const t0 = performance.now();
+  // A missing or unreadable file should say so, not end as a decoder error.
+  if (new URL(opt.content, location.href).origin === location.origin) {
+    const probe = await fetch(opt.content, { method: 'HEAD', cache: 'no-store' }).catch(() => null);
+    if (!probe) throw new Error('The splat could not be fetched: the studio server is not answering.');
+    if (!probe.ok) throw new Error(`The splat could not be fetched (${probe.status}). Was the file moved or deleted?`);
+  }
+
+  const { createViewer } = await import('/viewer/index.js');
+  let viewer;
+  try {
+    viewer = await createViewer({
+      container: stage, settings, contentUrl: opt.content,
+      ui: false, noanim: true, nofx: true, stochastic: 'off',
+      renderer: opt.renderer === 'webgpu' ? 'webgpu' : 'webgl',
+      budget: 64,
+    });
+  } catch (e) { throw new Error(`The 3D view could not start (${e?.message || e}). This browser may have WebGL turned off.`); }
+  const { app, state, events } = viewer;
+  M.viewer = viewer;
+  try { state.inputEnabled = false; } catch { /* older viewer */ }       // the parent page owns the keyboard and the gamepad
+  events.on('progress:changed', p => { M.progress = p; emit('progress', p); });
+  app.assets.on('error', (err) => fail(`The splat failed to load: ${err?.message || err}`));
+  const canvas = app.graphicsDevice.canvas;
+  const lost = () => fail('The graphics context was lost (the GPU was reset, or ran out of memory).');
+  canvas.addEventListener('webglcontextlost', lost);
+  app.graphicsDevice.on?.('devicelost', lost);
+  if (!state.loaded) await new Promise(r => events.once('loaded:changed', r));
+  if (failed) throw new Error(M.error);
+
+  const camEnt = app.root.findByName('camera'), cam = camEnt.camera;
+  const gs = app.root.findComponents('gsplat')[0], gEnt = gs.entity;
+  const Vec3 = camEnt.getPosition().constructor;
+
+  // flight world = the file's coordinates times `flip` (the same rule as the recorder's page)
+  const flip = opt.flip;
+  if (flip?.length === 3 && flip.every(v => v === 1 || v === -1)) {
+    const euler = { '-1,-1,1': [0, 0, 180], '1,1,1': [0, 0, 0], '1,-1,-1': [180, 0, 0], '-1,1,-1': [0, 180, 0] }[flip.join(',')];
+    if (euler) { gEnt.setLocalEulerAngles(...euler); gEnt.setLocalScale(1, 1, 1); }
+    else { gEnt.setLocalEulerAngles(0, 0, 0); gEnt.setLocalScale(...flip); }
+  }
+  const bounds = () => {      // world-space box of the splat centres
+    const bb = gs.customAabb ?? gs.instance?.meshInstance?.aabb ?? gs.resource?.aabb;
+    if (!bb) return null;
+    const m = gEnt.getWorldTransform().data, c = bb.center, h = bb.halfExtents, lo = [0, 0, 0], hi = [0, 0, 0];
+    for (let r = 0; r < 3; r++) {
+      const centre = m[r] * c.x + m[4 + r] * c.y + m[8 + r] * c.z + m[12 + r];
+      const half = Math.abs(m[r]) * h.x + Math.abs(m[4 + r]) * h.y + Math.abs(m[8 + r]) * h.z;
+      lo[r] = centre - half; hi[r] = centre + half;
+    }
+    return { min: lo, max: hi, center: lo.map((v, i) => (v + hi[i]) / 2), half: lo.map((v, i) => (hi[i] - v) / 2) };
+  };
+  const bbox = bounds();
+
+  // the viewer's own opening view, read before the camera is taken over
+  const fwd = camEnt.forward, pos = camEnt.getPosition();
+  const dist = bbox ? Math.hypot(...bbox.center.map((v, i) => v - [pos.x, pos.y, pos.z][i])) || 1 : 1;
+  const hfov = cam.horizontalFov ? cam.fov : 2 * Math.atan(Math.tan(cam.fov * Math.PI / 360) * (app.graphicsDevice.width / app.graphicsDevice.height)) * 180 / Math.PI;
+  const round = v => Math.round(v * 1e4) / 1e4;
+  M.defaultPose = { p: [pos.x, pos.y, pos.z].map(round), t: [pos.x + fwd.x * dist, pos.y + fwd.y * dist, pos.z + fwd.z * dist].map(round), fov: round(Math.min(120, Math.max(20, hfov))) };
+  const firstPose = !M.pose;
+  if (firstPose) M.pose = M.defaultPose;
+
+  // ---- drawing on demand. The engine ticks every animation frame but renders only when app.renderNextFrame is set.
+  // `want` counts frames still owed; while the splat order is being sorted for the new camera, frames keep coming.
+  let want = 3;
+  requestDraw = (n = 2) => { want = Math.max(want, n); };
+  const managers = () => {
+    const out = [];
+    app.renderer.gsplatDirector?.camerasMap?.forEach(cd => cd.layersMap?.forEach(ld => { if (ld.gsplatManager) out.push(ld.gsplatManager); }));
+    return out;
+  };
+  const introspect = managers().length > 0 && managers().every(m => 'sortNeeded' in m && m.world);
+  const busyOf = m => m.sortNeeded || (m.cpuSorter && (m.cpuSorter.jobsInFlight > 0 || m.cpuSorter.pendingSorted)) ||
+    m.world.currentVersion !== m.world.lastWorldStateVersion || m.world.pendingLoadCount > 0;
+  const busy = () => managers().some(busyOf);
+  /** The splat manager the engine keeps for one camera (each camera has its own splat order). */
+  const managerOf = c => {
+    const layers = app.renderer.gsplatDirector?.camerasMap?.get(c.camera)?.layersMap;
+    if (layers) for (const ld of layers.values()) if (ld.gsplatManager) return ld.gsplatManager;
+    return null;
+  };
+  if (!introspect) requestDraw = (n = 8) => { want = Math.max(want, n); };       // no way to ask the sorter: a fixed tail of frames
+
+  const radius = bbox ? Math.hypot(...bbox.half) : 1000, centre = bbox ? new Vec3(...bbox.center) : new Vec3();
+  const tmp = new Vec3();
+  let capturing = 0, sorting = false;
+  let inset = null, drewMain = true, drewInset = false;
+  const place = (ent, c, { p, t, fov }) => {
+    ent.setPosition(p[0], p[1], p[2]);
+    const dx = t[0] - p[0], dy = t[1] - p[1], dz = t[2] - p[2];
+    const vertical = Math.hypot(dx, dz) < 1e-6 * Math.max(1e-9, Math.abs(dy));
+    if (vertical) ent.lookAt(t[0], t[1], t[2], 0, 0, dy > 0 ? 1 : -1); else ent.lookAt(t[0], t[1], t[2], 0, 1, 0);
+    c.fov = fov; c.horizontalFov = true;
+    const d = tmp.sub2(centre, ent.getPosition()).dot(ent.forward);
+    const far = Math.max(d + radius, 1e-2);
+    c.farClip = far;
+    c.nearClip = Math.min(1, Math.max(d - radius, Math.min(far / 16384, 0.01)));
+  };
+  // Registered after the viewer's own 'update' handler, so it runs after the viewer has placed its camera and overwrites it.
+  app.on('update', () => {
+    place(camEnt, cam, M.pose);
+    app.scene.gsplat.colorUpdateAngle = 0;
+
+    // at rest for a moment: one sharper frame
+    if (moving && !capturing && performance.now() - lastMove > 350) { moving = false; layout(); }
+    if (!inset) {
+      sorting = introspect && busy();
+      drewMain = true; drewInset = false;
+      if (want > 0 || sorting) app.renderNextFrame = true;
+      return;
+    }
+    // With the inset: each of the two views is drawn only when it has something new to show. A view that sits out a
+    // frame has its splats hidden for that frame. The main camera is then also pointed at a tiny target of its own:
+    // a pass on the canvas, even one that draws nothing, makes the browser show the canvas again, cleared.
+    // (Turning a camera off instead would make the engine throw away its splat order and build it again.)
+    place(inset.ent, inset.cam, inset.pose);
+    const mm = managerOf(cam), im = managerOf(inset.cam);
+    sorting = introspect && (mm ? busyOf(mm) : busy());
+    const needMain = want > 0 || sorting || capturing > 0;
+    const needInset = !capturing && (inset.want > 0 || !im || (introspect && busyOf(im)));
+    const mainMesh = mm?.renderer?.meshInstance, insetMesh = im?.renderer?.meshInstance;
+    drewInset = needInset || !insetMesh;
+    drewMain = needMain || !needInset || !mainMesh || !inset.skipMain;
+    if (insetMesh) insetMesh.visible = needInset;
+    inset.cam.clearColorBuffer = inset.cam.clearDepthBuffer = drewInset;      // sitting out: its target keeps the last picture
+    if (mainMesh) mainMesh.visible = drewMain;
+    if (!capturing) {                                        // a capture points the camera at a target of its own
+      const target = drewMain ? null : inset.idle;
+      if (cam.renderTarget !== target) cam.renderTarget = target;
+    }
+    if (needMain || needInset) app.renderNextFrame = true;
+  });
+  // The viewer asks for a frame of its own when it sees the camera move; that is the same frame. Count what is drawn.
+  const times = [];
+  let fps = 0;                          // over the last second of the latest unbroken run of frames
+  const render = app.render.bind(app);
+  app.render = () => {
+    render();
+    if (capturing) return;                                  // an off-screen capture, not a frame on screen
+    if (inset && drewInset) { if (inset.want > 0) inset.want--; inset.seq++; M.insetFrames++; readInset(); }
+    if (!drewMain) return;                                  // a frame for the inset alone
+    if (want > 0) want--;
+    M.frames++;
+    const now = performance.now();
+    if (times.length && now - times[times.length - 1] > 250) times.length = 0;      // a pause: a new run
+    times.push(now);
+    while (now - times[0] > 1000) times.shift();
+    if (times.length >= 5) fps = (times.length - 1) / ((now - times[0]) / 1000);
+    if (moving && now - times[0] > 900 && fps < 26 && M.ratio.now > 0.75) { M.ratio.slow *= 0.7; times.length = 0; layout(); }      // too slow: fewer pixels
+    emit('frame', M.frames);
+  };
+
+  // ---- INSET: a second camera on the same splat, for the flight's own view while the main view looks from outside.
+  // There is one copy of the splat. The engine keeps a second splat order for the second camera (28 bytes a splat on
+  // the GPU: 155 MB on Belle View Falls, where the splat itself holds 600 MB), and the splat budget is set to the
+  // splat count while the inset is on, because that buffer is sized by the budget (at the usual 64 million it took 2 GB).
+  // The inset has its own small render target and is copied into a canvas the host page owns, so the page can put it
+  // anywhere. Drawing the inset as a corner of the main canvas was tried first: every frame then draws the splat
+  // twice, and orbiting Belle View Falls fell from 53 to 28 frames a second (Chrome, 1100 x 690, pixel ratio 2).
+  M.insetFrames = 0;
+  const numSplats = gs.resource?.numSplats ?? gs.resource?.gsplatData?.numSplats ?? 0;
+  const readInset = () => {
+    const it = inset;
+    if (!it || it.reading) return;
+    const seq = it.seq;
+    it.reading = true;
+    Promise.resolve().then(() => it.tex.read(0, 0, it.w, it.h, { renderTarget: it.rt })).then(px => {
+      if (inset !== it) return;
+      const out = it.image.data, row = it.w * 4;
+      for (let y = 0; y < it.h; y++) out.set(px.subarray((it.h - 1 - y) * row, (it.h - y) * row), y * row);      // rows come bottom first
+      for (let i = 3; i < out.length; i += 4) out[i] = 255;
+      it.ctx.putImageData(it.image, 0, 0);
+      it.shown = seq;
+      emit('inset', seq);
+    }).catch(e => { console.error('monitor inset:', e?.message || e); }).finally(() => {
+      it.reading = false;
+      if (inset === it && it.seq !== seq) readInset();
+    });
+  };
+  const dropInset = () => {
+    const it = inset;
+    if (!it) return;
+    inset = null;
+    const mesh = managerOf(cam)?.renderer?.meshInstance;
+    if (mesh) mesh.visible = true;
+    if (cam.renderTarget === it.idle) cam.renderTarget = null;
+    try { it.ent.destroy(); it.rt.destroy(); it.tex.destroy(); it.idle.destroy(); it.idleTex.destroy(); } catch (e) { console.error('monitor inset:', e); }
+    if (it.budget !== null) app.scene.gsplat.splatBudget = it.budget;
+    drewMain = true; drewInset = false;
+    requestDraw(2);
+  };
+  /**
+   * Turn the inset on, change it, or (with null) turn it off and free what it holds.
+   * @param {{ canvas: HTMLCanvasElement, width?: number, pose?: object, skipMain?: boolean } | null} o
+   *        canvas: where the picture goes (its size is set here: `width` pixels at the flight's aspect)
+   */
+  M.setInset = (o) => {
+    if (!o) return dropInset();
+    const dev = app.graphicsDevice, RenderTarget = dev.backBuffer?.constructor, Texture = [...dev.textures][0]?.constructor;
+    if (!RenderTarget || !Texture || dev.isWebGPU) throw new Error('this renderer cannot draw a second view');
+    const w = Math.max(64, Math.min(1920, Math.round(o.width ?? inset?.w ?? 480))), h = Math.max(2, Math.round(w / aspect));
+    const canvas = o.canvas ?? inset?.canvas;
+    if (!canvas) throw new Error('setInset needs a canvas');
+    const pose = o.pose ?? inset?.pose ?? M.pose, skipMain = o.skipMain ?? inset?.skipMain ?? true;
+    if (inset && inset.w === w && inset.h === h && inset.canvas === canvas) { inset.skipMain = skipMain; M.setInsetPose(pose); return; }
+    const budget = inset ? inset.budget : null;
+    if (inset) { inset.budget = null; dropInset(); }
+    const tex = new Texture(dev, { name: 'monitorInset', width: w, height: h, format: 7 /* RGBA8 */, mipmaps: false, minFilter: 1, magFilter: 1, addressU: 1, addressV: 1 });
+    const rt = new RenderTarget({ name: 'monitorInset', colorBuffer: tex, depth: true, samples: 1 });
+    const idleTex = new Texture(dev, { name: 'monitorIdle', width: 4, height: 4, format: 7, mipmaps: false, minFilter: 0, magFilter: 0, addressU: 1, addressV: 1 });
+    const idle = new RenderTarget({ name: 'monitorIdle', colorBuffer: idleTex, depth: true, samples: 1 });
+    const ent = new camEnt.constructor('inset');
+    ent.addComponent('camera', { layers: cam.layers.slice(), clearColor: cam.clearColor, fov: pose.fov, horizontalFov: true, priority: cam.priority - 1 });
+    ent.camera.toneMapping = cam.toneMapping; ent.camera.gammaCorrection = cam.gammaCorrection;
+    ent.camera.renderTarget = rt;
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    const it = { ent, cam: ent.camera, rt, tex, idle, idleTex, w, h, canvas, ctx, image: ctx.createImageData(w, h), pose, want: 3, seq: 0, shown: 0, reading: false, skipMain, budget };
+    if (it.budget === null && numSplats > 0 && app.scene.gsplat.splatBudget > numSplats * 1.02) {
+      it.budget = app.scene.gsplat.splatBudget;
+      app.scene.gsplat.splatBudget = Math.ceil(numSplats * 1.02);
+    }
+    app.root.addChild(ent);
+    inset = it;
+    app.renderNextFrame = true;
+  };
+  onAspect = () => { if (inset) M.setInset({}); };          // the inset keeps the flight's aspect
+  M.setInsetPose = (pose) => {
+    if (!inset) return;
+    const fov = Number(pose.fov);
+    if (!(fov > 0 && fov < 180)) throw new Error('pose.fov must be horizontal degrees in (0, 180)');
+    const next = { p: vec(pose.p, 'p'), t: vec(pose.t, 't'), fov }, was = inset.pose;
+    if (was && was.fov === fov && was.p.every((v, i) => v === next.p[i]) && was.t.every((v, i) => v === next.t[i])) return;
+    inset.pose = next;
+    inset.want = Math.max(inset.want, 2);
+  };
+
+  /** Frames a second over the last second in which frames were drawn, and whether it is drawing now. */
+  M.stats = () => {
+    return { fps: Math.round(fps * 10) / 10, pixelRatio: Math.round(M.ratio.now * 1000) / 1000, canvas: [canvas.width, canvas.height],
+      frames: M.frames, drawing: want > 0 || sorting, moving, insetFrames: M.insetFrames, inset: inset ? [inset.w, inset.h] : null };
+  };
+
+  const frame = () => new Promise(r => { want = Math.max(want, 1); app.renderNextFrame = true; app.once('frameend', r); });
+  /** Draw until the splat order has caught up with the pose (or `max` frames have gone by). */
+  M.settle = async (max = 90) => {
+    let n = 0;
+    if (introspect) { do { await frame(); n++; } while (busy() && n < max); } else for (; n < 6; n++) await frame();
+    return n;
+  };
+
+  /** A JPEG of the current pose at the flight's aspect, rendered off screen: what is on screen stays as it is. */
+  M.capture = async ({ width = 480, quality = 0.85, settle = 45 } = {}) => {
+    if (M.status !== 'ready') throw new Error(M.error ?? 'the monitor is still loading');
+    const w = Math.max(16, Math.min(4096, Math.round(width))), h = Math.max(16, Math.round(w / aspect));
+    // The splat order follows the camera a few frames late, and the sorter only learns of a new pose when a frame
+    // is drawn with it: draw until it has caught up, or a picture taken right after a jump shows far things over near ones.
+    if (settle > 0) await M.settle(settle);
+    capturing++;
+    let shot;
+    if (inset) {                                             // the capture is the main camera's: its splats on, the inset's off
+      const mainMesh = managerOf(cam)?.renderer?.meshInstance, insetMesh = managerOf(inset.cam)?.renderer?.meshInstance;
+      if (mainMesh) mainMesh.visible = true;
+      if (insetMesh) insetMesh.visible = false;
+      if (cam.renderTarget) cam.renderTarget = null;
+    }
+    try { shot = await viewer.captureFrame({ width: w, height: h, supersample: 1 }); }
+    finally { capturing--; requestDraw(1); }
+    const bin = atob(shot.data), px = new Uint8ClampedArray(bin.length);
+    for (let i = 0; i < bin.length; i++) px[i] = bin.charCodeAt(i);
+    for (let i = 3; i < px.length; i += 4) px[i] = 255;
+    const c = document.createElement('canvas');
+    c.width = shot.width; c.height = shot.height;
+    c.getContext('2d').putImageData(new ImageData(px, shot.width, shot.height), 0, 0);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', quality));
+    if (!blob) throw new Error('the browser could not encode the picture');
+    return blob;
+  };
+
+  M.destroy = () => { try { dropInset(); } catch { /* going away */ } try { viewer.destroy(); } catch { /* already gone */ } };
+
+  await M.settle(120);
+  if (failed) throw new Error(M.error);
+  M.info = {
+    loadMs: Math.round(performance.now() - t0),
+    renderer: app.graphicsDevice.deviceType,
+    splats: gs.resource?.numSplats ?? gs.resource?.gsplatData?.numSplats ?? app.stats.frame.gsplats ?? null,
+    bbox, defaultPose: M.defaultPose, flip: flip ?? null, settle: introspect ? 'sorter' : 'fixed',
+  };
+  M.status = 'ready';
+  lastMove = performance.now();
+  requestDraw(2);
+  emit('ready', M.info);
+} catch (e) { fail(e); }
+</script>
+</body>
+</html>

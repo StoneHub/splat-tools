@@ -1,0 +1,136 @@
+<!doctype html>
+<!--
+  A bare harness for the studio's live monitor and fly controls: the monitor fills the window, flying is on, and a
+  small readout shows what is happening. For feeling the controls without the rest of the studio.
+
+    node bin/flight.mjs studio out/scenes/<scene> --port 4500 --no-open      then open http://127.0.0.1:4500/studio/flytest.html
+
+  Query: aspect=1.6 | fill   fov=60   ratio=1.5 (pixel ratio while moving)   pixels=1.75 (million, while moving)   still=2 (at rest)
+         renderer=webgl|webgpu
+  For scripts: window.flytest = { monitor, fly, scene, ready }.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fly test</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #000; color: #e8e8e8; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  #view { position: fixed; inset: 0; cursor: grab; user-select: none; -webkit-user-select: none; }
+  #view.dragging { cursor: grabbing; }
+  #hud { position: fixed; left: 10px; top: 10px; padding: 8px 10px; background: rgba(0, 0, 0, .62); border-radius: 8px; min-width: 250px; }
+  #hud table { border-collapse: collapse; }
+  #hud td { padding: 0 10px 0 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #hud td:first-child { color: #9aa; }
+  #bar { display: flex; gap: 6px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+  button, a.btn { font: inherit; color: #111; background: #e8e8e8; border: 0; border-radius: 6px; padding: 4px 10px; cursor: pointer; text-decoration: none; }
+  button:focus-visible, a.btn:focus-visible { outline: 2px solid #6cf; outline-offset: 2px; }
+  #rec.on { background: #e5484d; color: #fff; }
+  a.btn[aria-disabled="true"] { opacity: .4; pointer-events: none; }
+  label { display: inline-flex; gap: 4px; align-items: center; }
+  #note { margin-top: 6px; color: #fc6; min-height: 1.45em; max-width: 46ch; }
+  #help { position: fixed; left: 10px; bottom: 10px; padding: 6px 10px; background: rgba(0, 0, 0, .62); border-radius: 8px; color: #bcc; max-width: calc(100% - 40px); }
+  #help b { color: #e8e8e8; font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="hud">
+  <table>
+    <tr><td>scene</td><td id="h-scene">…</td></tr>
+    <tr><td>frames / s</td><td id="h-fps">–</td></tr>
+    <tr><td>canvas</td><td id="h-canvas">–</td></tr>
+    <tr><td>position</td><td id="h-pos">–</td></tr>
+    <tr><td>heading, pitch</td><td id="h-look">–</td></tr>
+    <tr><td>speed</td><td id="h-speed">–</td></tr>
+    <tr><td>clearance</td><td id="h-clear">–</td></tr>
+    <tr><td>samples</td><td id="h-samples">0</td></tr>
+    <tr><td>gamepad</td><td id="h-pad">none (press a button on it)</td></tr>
+  </table>
+  <div id="bar">
+    <button id="rec" type="button" aria-pressed="false">Record</button>
+    <a id="save" class="btn" aria-disabled="true" href="#">Save recording</a>
+    <button id="home" type="button">Reset view</button>
+    <label><input id="collide" type="checkbox" checked> collide</label>
+  </div>
+  <div id="note" role="status"></div>
+</div>
+<div id="help"><b>W A S D</b> move · <b>E Q</b> (or <b>Space C</b>) up, down · <b>drag</b> or <b>arrows</b> look · <b>Shift</b> faster · <b>wheel</b> speed · <b>R</b> record · held against something for a second, the camera goes through it</div>
+<script type="module">
+import { createMonitor } from './monitor.mjs';
+import { createFly } from './fly.mjs';
+import { sceneFromBuffers } from '/src/scene/scene.mjs';
+
+const $ = id => document.getElementById(id), q = new URLSearchParams(location.search);
+const note = (text) => { $('note').textContent = text ?? ''; };
+const fov = Number(q.get('fov')) || 60;
+const view = $('view');
+const aspectOf = () => q.get('aspect') === 'fill' ? innerWidth / innerHeight : Number(q.get('aspect')) || 1.6;
+const test = window.flytest = { monitor: null, fly: null, scene: null, ready: null, error: null };
+
+async function main() {
+  const st = await (await fetch('/api/state', { cache: 'no-store' })).json();
+  $('h-scene').textContent = st.scene.name;
+  document.title = `Fly test: ${st.scene.name}`;
+
+  const monitor = test.monitor = createMonitor({ el: view, splat: st.splat, aspect: aspectOf(), renderer: q.get('renderer') ?? 'webgl',
+    pixelRatio: { moving: Number(q.get('ratio')) || undefined, still: Number(q.get('still')) || undefined, movingPixels: Number(q.get('pixels')) * 1e6 || undefined } });
+  monitor.on('error', m => { note(m); test.error = m; });
+  monitor.on('ready', () => { if (test.error) { test.error = null; note('The view is back.'); } });
+  if (q.get('aspect') === 'fill') addEventListener('resize', () => monitor.setAspect(aspectOf()));
+
+  // the scene pack, for collision (the points are not needed here)
+  const meta = await (await fetch('/scene/scene.json', { cache: 'no-store' })).json();
+  const [occ, ground] = await Promise.all(['occ.bin', 'ground.bin'].map(async f => new Float32Array(await (await fetch(`/scene/${f}`, { cache: 'no-store' })).arrayBuffer())));
+  const scene = test.scene = sceneFromBuffers(meta, { occ, ground });
+
+  const fly = test.fly = createFly({ monitor, scene, input: view, fov: () => fov });
+  const info = await monitor.ready;
+  note(`Loaded ${(info.splats / 1e6).toFixed(2)}M splats in ${(info.loadMs / 1000).toFixed(1)} s (${info.renderer}).`);
+  const home = fly.home();
+  fly.start(home);
+
+  // ---- controls
+  const rec = $('rec'), save = $('save');
+  let saved = null;
+  const toggle = () => { if (fly.record.active) fly.record.stop(); else fly.record.start(); };
+  rec.addEventListener('click', () => { toggle(); rec.blur(); });
+  addEventListener('keydown', e => { if (e.code === 'KeyR' && !e.metaKey && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) toggle(); });
+  fly.on('record', ({ active, samples }) => {
+    rec.classList.toggle('on', active);
+    rec.setAttribute('aria-pressed', String(active));
+    rec.textContent = active ? 'Stop' : 'Record';
+    if (active) { note('Recording. Fly a loop back to where you started.'); return; }
+    if (saved) URL.revokeObjectURL(saved);
+    saved = URL.createObjectURL(new Blob([JSON.stringify({ scene: st.scene.name, fov, samples })], { type: 'application/json' }));
+    save.href = saved; save.download = `samples-${st.scene.name}.json`;
+    save.setAttribute('aria-disabled', String(samples.length < 2));
+    note(`Recorded ${samples.length} samples, ${(samples.at(-1)?.t ?? 0).toFixed(1)} s.`);
+  });
+  fly.on('closed', c => note(`Back at the start (${c.distance.toFixed(2)} away, ${c.t.toFixed(1)} s in). Stop to keep this loop.`));
+  $('home').addEventListener('click', e => { fly.start(home); e.target.blur(); });
+  $('collide').addEventListener('change', e => { fly.collide = e.target.checked; e.target.blur(); fly.attention = true; });
+  view.addEventListener('pointerdown', () => view.classList.add('dragging'));
+  addEventListener('pointerup', () => view.classList.remove('dragging'));
+
+  // ---- readout, a few times a second
+  const f2 = v => v.toFixed(2);
+  setInterval(() => {
+    const s = monitor.stats(), a = fly.state;
+    $('h-fps').textContent = s.drawing ? s.fps.toFixed(0) : `idle (last ${s.fps.toFixed(0)})`;
+    $('h-canvas').textContent = `${s.canvas[0]} × ${s.canvas[1]}  (× ${s.pixelRatio})`;
+    $('h-pos').textContent = a.p.map(f2).join('  ');
+    $('h-look').textContent = `${a.yaw.toFixed(0)}°, ${a.pitch.toFixed(0)}°`;
+    $('h-speed').textContent = `${f2(Math.hypot(...a.v))} of ${f2(fly.speed)} units/s`;
+    const c = scene.clearance(a.p);
+    $('h-clear').textContent = `${f2(c)}${!fly.collide ? '  (collision off)' : a.push >= fly.options.pushThrough ? '  going through' : a.hit ? '  touching' : c <= 0 ? '  inside something solid' : ''}`;
+    $('h-samples').textContent = fly.record.active ? `${fly.record.samples.length}  (recording)` : String(fly.record.samples.length);
+    $('h-pad').textContent = fly.gamepad ?? 'none (press a button on it)';
+  }, 200);
+  return info;
+}
+test.ready = main();
+test.ready.catch(e => { test.error = String(e?.message || e); note(test.error); });
+</script>
+</body>
+</html>

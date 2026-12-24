@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "sr22-orbit",
+  "duration": 12,
+  "fov": 48,
+  "track": { "circle": { "center": [0, 0], "radius": 7.2, "startDeg": 67.08, "clockwise": false } },
+  "height": { "mode": "absolute", "value": 2.0, "profile": [[0, 2.0], [0.25, 2.35], [0.5, 2.0], [0.75, 1.65]] },
+  "look": { "mode": "subject", "target": [0, 0.25, 0] },
+  "emptyBackground": true
+}

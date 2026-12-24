@@ -1,0 +1,183 @@
+<!doctype html>
+<!--
+  splat-flight render page. Served by src/render/server.mjs at http://127.0.0.1:<port>/.
+  It mounts @playcanvas/supersplat-viewer with no UI and takes the camera away from it: every frame is a pure
+  function of window.__flight.pose = { p, t, fov } (fov is HORIZONTAL degrees), in flight world (Y up).
+
+  Query: content=<url of the splat>  [flip=-1,-1,1]  [renderer=webgpu|webgl]  [budget=<millions>]  [aa=1|0]
+  API:   window.__flight = { status, progress, error, info, shoot(pose, { width, height, ss, settle }) }
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>splat-flight</title>
+<link rel="stylesheet" href="/viewer/index.css">
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #000; }
+  #stage { position: fixed; inset: 0; }
+  #stage canvas { pointer-events: none; }   /* the mouse must not reach the viewer's own camera controls */
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script type="module">
+const F = window.__flight = { status: 'loading', progress: 0, error: null, info: null, pose: null, frames: 0, log: [] };
+const fail = e => { F.status = 'error'; F.error = String(e?.message || e); console.error('flight:', F.error); };
+window.addEventListener('error', e => fail(e.error || e.message));
+window.addEventListener('unhandledrejection', e => fail(e.reason));
+
+const q = new URLSearchParams(location.search);
+const settings = {      // plain output: no tonemapping, no post effects, black background, no animation
+  version: 2, tonemapping: 'none', highPrecisionRendering: false, background: { color: [0, 0, 0] },
+  postEffectSettings: {
+    sharpness: { enabled: false, amount: 0 }, bloom: { enabled: false, intensity: 0.1, blurLevel: 2 },
+    grading: { enabled: false, brightness: 1, contrast: 1, saturation: 1, tint: [1, 1, 1] },
+    vignette: { enabled: false, intensity: 0.5, inner: 0.3, outer: 0.75, curvature: 1 }, fringing: { enabled: false, intensity: 0.5 },
+  },
+  animTracks: [], cameras: [], annotations: [], startMode: 'default',
+};
+
+try {
+  const contentUrl = q.get('content');
+  if (!contentUrl) throw new Error('no ?content= url');
+  const { createViewer } = await import('/viewer/index.js');
+  const viewer = await createViewer({
+    container: document.getElementById('stage'), settings, contentUrl,
+    ui: false, noanim: true, nofx: true, stochastic: 'off',          // sorted renderer only: frames must not accumulate over time
+    renderer: q.get('renderer') === 'webgl' ? 'webgl' : 'webgpu',
+    budget: Number(q.get('budget')) || 64,                           // a ceiling in millions; a single file is drawn whole anyway
+    aa: q.has('aa') ? q.get('aa') !== '0' : undefined,
+  });
+  const { app, state, events } = viewer;
+  F.viewer = viewer;
+  events.on('progress:changed', p => { F.progress = p; });
+  app.assets.on('error', (err) => fail(`splat failed to load: ${err?.message || err}`));
+  app.graphicsDevice.on?.('devicelost', () => fail('graphics device lost'));
+  if (!state.loaded) await new Promise(r => events.once('loaded:changed', r));
+
+  const camEnt = app.root.findByName('camera'), cam = camEnt.camera;
+  const gs = app.root.findComponents('gsplat')[0], gEnt = gs.entity;
+  const Vec3 = camEnt.getPosition().constructor;
+
+  // flight world = the file's coordinates times `flip`. The viewer shows -Y-up formats rotated 180 degrees about Z,
+  // which is flip -1,-1,1; any other flip that is a rotation is applied to the splat entity here.
+  const flip = q.get('flip')?.split(',').map(Number);
+  let flipNote = null;
+  if (flip?.length === 3 && flip.every(v => v === 1 || v === -1)) {
+    const key = flip.join(',');
+    const euler = { '-1,-1,1': [0, 0, 180], '1,1,1': [0, 0, 0], '1,-1,-1': [180, 0, 0], '-1,1,-1': [0, 180, 0] }[key];
+    if (euler) { gEnt.setLocalEulerAngles(...euler); gEnt.setLocalScale(1, 1, 1); }
+    else { gEnt.setLocalEulerAngles(0, 0, 0); gEnt.setLocalScale(...flip); flipNote = `flip ${key} is a mirror, applied as a negative scale (untested)`; }
+  }
+
+  const bounds = () => {      // world-space box of the splat centres, from the viewer
+    const bb = gs.customAabb ?? gs.instance?.meshInstance?.aabb ?? gs.resource?.aabb;
+    if (!bb) return null;
+    const m = gEnt.getWorldTransform().data, c = bb.center, h = bb.halfExtents, lo = [0, 0, 0], hi = [0, 0, 0];
+    for (let r = 0; r < 3; r++) {
+      const centre = m[r] * c.x + m[4 + r] * c.y + m[8 + r] * c.z + m[12 + r];
+      const half = Math.abs(m[r]) * h.x + Math.abs(m[4 + r]) * h.y + Math.abs(m[8 + r]) * h.z;
+      lo[r] = centre - half; hi[r] = centre + half;
+    }
+    return { min: lo, max: hi, center: lo.map((v, i) => (v + hi[i]) / 2), half: lo.map((v, i) => (hi[i] - v) / 2) };
+  };
+  const box = bounds();
+  // The 0.5 to 99.5 percentile box of the splat centres in flight world, to compare with a scene pack's bounds.
+  // Only where the engine keeps the centres in memory (the WebGL renderer, which sorts on the CPU).
+  const robustBounds = () => {
+    const cen = gs.resource?.centers;
+    if (!(cen instanceof Float32Array) || cen.length < 3) return null;
+    const n = cen.length / 3, stride = Math.max(1, Math.floor(n / 500000)), count = Math.ceil(n / stride), m = gEnt.getWorldTransform().data;
+    const axes = [new Float32Array(count), new Float32Array(count), new Float32Array(count)];
+    for (let i = 0, k = 0; i < n; i += stride, k++) {
+      const x = cen[3 * i], y = cen[3 * i + 1], z = cen[3 * i + 2];
+      for (let r = 0; r < 3; r++) axes[r][k] = m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r];
+    }
+    return axes.map(a => { a.sort(); return [a[Math.floor(0.005 * (count - 1))], a[Math.ceil(0.995 * (count - 1))], a[count >> 1]]; });      // lo, hi, median
+  };
+
+  // The viewer's own default view, read before the camera is taken over. Its fov is horizontal on a landscape canvas.
+  const fwd = camEnt.forward, pos = camEnt.getPosition();
+  const dist = box ? Math.hypot(...box.center.map((v, i) => v - [pos.x, pos.y, pos.z][i])) || 1 : 1;
+  const aspect = app.graphicsDevice.width / app.graphicsDevice.height;
+  const hfov = cam.horizontalFov ? cam.fov : 2 * Math.atan(Math.tan(cam.fov * Math.PI / 360) * aspect) * 180 / Math.PI;
+  const round = v => Math.round(v * 1e4) / 1e4;
+  const defaultPose = { p: [pos.x, pos.y, pos.z].map(round), t: [pos.x + fwd.x * dist, pos.y + fwd.y * dist, pos.z + fwd.z * dist].map(round), fov: round(hfov) };
+  F.pose = defaultPose;
+
+  // From here on the camera is a pure function of F.pose. This handler is registered after the viewer's own
+  // 'update' handler, so it runs after the viewer has placed its camera and overwrites it every frame.
+  const radius = box ? Math.hypot(...box.half) : 1000, centre = box ? new Vec3(...box.center) : new Vec3();
+  const tmp = new Vec3();
+  app.on('update', () => {
+    const { p, t, fov } = F.pose;
+    camEnt.setPosition(p[0], p[1], p[2]);
+    const dx = t[0] - p[0], dy = t[1] - p[1], dz = t[2] - p[2];
+    const vertical = Math.hypot(dx, dz) < 1e-6 * Math.max(1e-9, Math.abs(dy));       // straight up or down: no heading
+    if (vertical) camEnt.lookAt(t[0], t[1], t[2], 0, 0, dy > 0 ? 1 : -1); else camEnt.lookAt(t[0], t[1], t[2], 0, 1, 0);
+    cam.fov = fov; cam.horizontalFov = true;
+    // clip planes fitted to the scene box, as the viewer does, from the pose alone
+    const d = tmp.sub2(centre, camEnt.getPosition()).dot(camEnt.forward);
+    const far = Math.max(d + radius, 1e-2);
+    cam.farClip = far;
+    cam.nearClip = Math.min(1, Math.max(d - radius, Math.min(far / 16384, 0.01)));
+    app.scene.gsplat.colorUpdateAngle = 0;      // view-dependent colour follows every camera move, not every 0.2 degrees
+  });
+
+  const frame = () => new Promise(r => { app.renderNextFrame = true; app.once('frameend', r); });
+
+  // "Is the splat order on screen the one for this camera?" The WebGL renderer sorts on a worker thread, so the order
+  // lands a few frames after the camera moves; the WebGPU renderer sorts on the GPU inside the frame. This reads engine
+  // internals (PlayCanvas 2.24), so when they are not found the page falls back to a fixed number of frames.
+  const managers = () => {
+    const out = [];
+    app.renderer.gsplatDirector?.camerasMap?.forEach(cd => cd.layersMap?.forEach(ld => { if (ld.gsplatManager) out.push(ld.gsplatManager); }));
+    return out;
+  };
+  const introspect = managers().length > 0 && managers().every(m => 'sortNeeded' in m && m.world);
+  const busy = () => managers().some(m => m.sortNeeded || (m.cpuSorter && (m.cpuSorter.jobsInFlight > 0 || m.cpuSorter.pendingSorted)) ||
+    m.world.currentVersion !== m.world.lastWorldStateVersion || m.world.pendingLoadCount > 0);
+  /** Render until the frame on screen is complete for the current pose. Returns the number of frames it took. */
+  const settleFrames = async (extra) => {
+    let n = 0;
+    if (introspect) { do { await frame(); n++; } while (busy() && n < 600); }
+    else for (; n < 6; n++) await frame();
+    for (let i = 0; i < extra; i++, n++) await frame();
+    return n;
+  };
+  const vec = (a, name) => {
+    if (!Array.isArray(a) || a.length !== 3 || !a.every(Number.isFinite)) throw new Error(`pose.${name} must be [x, y, z]`);
+    return a.map(Number);
+  };
+
+  /**
+   * Render one pose off screen and return raw RGBA (base64), top row first.
+   *   settle: extra frames rendered after the splat order has caught up with the pose and before the captured frame
+   *           (-1: capture at once, for measuring).   ss: supersampling factor (1..8), box filtered on the GPU.
+   */
+  F.shoot = async (pose, { width = 1600, height = 1000, ss = 1, settle = 0 } = {}) => {
+    if (F.status !== 'ready') throw new Error(`viewer is ${F.status}${F.error ? ': ' + F.error : ''}`);
+    const t0 = performance.now();
+    const fov = Number(pose.fov);
+    if (!(fov > 0 && fov < 180)) throw new Error('pose.fov must be horizontal degrees in (0, 180)');
+    F.pose = { p: vec(pose.p, 'p'), t: vec(pose.t, 't'), fov };
+    const waited = settle < 0 ? 0 : await settleFrames(settle);
+    const shot = await viewer.captureFrame({ width, height, supersample: ss });
+    F.frames++;
+    return { width: shot.width, height: shot.height, data: shot.data, ms: Math.round(performance.now() - t0), waited, splats: app.stats.frame.gsplats };
+  };
+
+  await settleFrames(2);
+  F.info = {
+    settle: introspect ? 'sorter' : 'fixed',
+    renderer: app.graphicsDevice.deviceType, splats: gs.resource?.numSplats ?? gs.resource?.gsplatData?.numSplats ?? null,
+    drawn: app.stats.frame.gsplats,
+    bbox: box, ...(r => r ? { robust: r.map(a => [a[0], a[1]]), median: r.map(a => a[2]) } : { robust: null, median: null })(robustBounds()), defaultPose, flip: flip ?? null, flipNote,
+    entityEuler: (e => [e.x, e.y, e.z].map(round))(gEnt.getLocalEulerAngles()),
+    canvas: [app.graphicsDevice.width, app.graphicsDevice.height],
+  };
+  F.status = 'ready';
+} catch (e) { fail(e); }
+</script>
+</body>
+</html>

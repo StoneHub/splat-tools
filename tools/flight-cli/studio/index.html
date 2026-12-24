@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight studio</title>
+<link rel="stylesheet" href="/studio/style.css">
+</head>
+<body>
+<div id="app" data-mode="path">
+
+  <header id="top" data-region="top">
+    <span class="brand">Flight studio</span>
+    <span id="sceneName" class="box scene" data-fixed></span>
+    <span id="fileName" class="box file" data-fixed></span>
+    <span id="saveState" class="box save" data-fixed></span>
+    <span id="partsNote" class="box parts" data-fixed></span>
+    <span class="grow"></span>
+    <div class="seg" id="modeSwitch" role="group" aria-label="What the monitor shows">
+      <button id="modeOverview" data-cmd="show" data-args='{"what":"overview"}' title="The scene and the path from outside. Shape the path here: drag its points (O)">Overview</button>
+      <button id="modeCamera" data-cmd="show" data-args='{"what":"camera"}' title="What the camera sees, full size (O)">Camera</button>
+      <button id="modeFly" data-cmd="show" data-args='{"what":"fly"}' title="Fly the camera by hand: look around, add views (F)">Fly</button>
+    </div>
+    <span class="grow"></span>
+    <button id="undo" data-cmd="undo" title="Undo (⌘Z)">Undo</button>
+    <button id="redo" data-cmd="redo" title="Redo (⇧⌘Z)">Redo</button>
+    <button id="exportOpen" class="primary" data-cmd="open_export" title="Record the video (⌘E)"><span id="exportLabel">Export</span></button>
+  </header>
+
+  <aside id="left" data-region="left">
+    <section id="mapPanel" class="panel">
+      <h2><span id="mapTitle" data-fixed>Map</span> <span class="h2note" id="mapNote"></span></h2>
+      <div id="mapWrap"><canvas id="mapBase"></canvas><canvas id="mapOver"></canvas><div id="camSlot" aria-label="What the camera sees at the playhead"></div></div>
+      <div id="ovRow" role="group" aria-label="The overview's picture">
+        <span>Show</span>
+        <button id="ovPath" data-cmd="frame_overview" data-args='{"what":"path"}' title="Bring the whole path into the overview's picture (1)">Path</button>
+        <button id="ovScene" data-cmd="frame_overview" data-args='{"what":"scene"}' title="Bring the whole scene into the overview's picture (2)">Scene</button>
+        <span class="grow"></span>
+        <button id="ovPan" data-cmd="toggle_pan" aria-pressed="false" title="What a drag on empty space does in the overview: orbit, or pan. (Right-drag and Shift-drag always pan.)">Pan</button>
+      </div>
+    </section>
+    <section id="checkPanel" class="panel">
+      <h2>Check <span class="h2note" id="checkVerdict"></span></h2>
+      <div id="checkList" class="scroll"></div>
+    </section>
+  </aside>
+
+  <main id="stage" data-region="monitor">
+    <div id="monitor"></div>
+    <div id="flyInput" tabindex="-1" aria-label="The camera view. In fly mode: W A S D to move, drag to look."></div>
+    <div id="overview" hidden aria-label="The scene and the path from outside. Drag a point to move it."></div>
+    <div id="picture">
+      <div id="monChip" class="over num"></div>
+      <div id="monNote" class="over" hidden></div>
+      <div id="flyHint" class="over" hidden></div>
+      <div id="toast" class="over" hidden><span id="toastText"></span><button id="toastClose" data-cmd="dismiss_note" aria-label="Dismiss">×</button></div>
+      <div id="introCard" class="over center" hidden>
+        <div class="card wide">
+          <h1>Make a camera loop</h1>
+          <p>Three ways to start. Each gives a smooth closed loop that you then shape in the overview and tune on the timeline.</p>
+          <div class="ways">
+            <button class="way" data-cmd="orbit_subject"><b>Orbit a subject</b><span>A circle round what is in the middle of the picture, starting from here.</span></button>
+            <button class="way" data-cmd="place_views"><b>Place views</b><span>Fly to a few views you like and add each one. The loop passes through them in order; looking around in between does not matter.</span></button>
+            <button class="way" data-cmd="record_start"><b>Record a flight</b><span>Fly the whole loop by hand in one go, back to where you started.</span></button>
+          </div>
+          <p class="keysline"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move · <kbd>Q</kbd><kbd>E</kbd> down, up · drag or arrow keys look · <kbd>Shift</kbd> faster</p>
+          <div class="cardrow"><button class="quiet" data-cmd="dismiss_intro">Just look around first</button></div>
+        </div>
+      </div>
+      <div id="emptyCard" class="over center" hidden>
+        <div class="card small">
+          <h1>No path yet</h1>
+          <p>Orbit a subject, or fly to a few views and add them.</p>
+          <div class="cardrow"><button class="primary" data-cmd="orbit_subject">Orbit a subject</button><button data-cmd="place_views">Place views</button></div>
+        </div>
+      </div>
+      <div id="blockedCard" class="over center" hidden><div class="card small"><h1>This flight file cannot be edited here</h1><p id="blockedText"></p></div></div>
+    </div>
+    <div id="recBadge" hidden><i></i><span id="recText" class="num">REC 0.0 s</span></div>
+  </main>
+
+  <aside id="right" data-region="inspector">
+    <section class="grp">
+      <h2>Flight</h2>
+      <label class="row"><span>Name</span><input id="fName" type="text" spellcheck="false" autocomplete="off"></label>
+      <label class="row"><span>Length</span><input id="fDuration" type="number" min="1" max="600" step="0.5"><em>seconds</em></label>
+      <label class="row"><span>Field of view</span><input id="fFov" type="range" min="20" max="110" step="1"><output id="fFovOut" class="num"></output></label>
+      <label class="row check" title="For an orbit of one object on black: empty frame around it is expected"><input type="checkbox" id="fEmpty"><span>One object on an empty background</span></label>
+    </section>
+    <section class="grp">
+      <h2>Look <span class="h2note" id="lookNote"></span><button id="lookEdit" class="mini" data-cmd="convert_look" title="Keep the same view, as tilt and pan curves you can drag">Make editable</button></h2>
+      <div class="row"><span>Aim</span>
+        <div class="seg" id="lookMode" role="group" aria-label="Where the camera looks">
+          <button data-mode="ahead" title="Along the path, with tilt and pan curves">Ahead</button>
+          <button data-mode="subject" title="At one fixed point">Subject</button>
+          <button data-mode="keys" title="At targets set in the file" disabled>Keys</button>
+        </div>
+      </div>
+      <label class="row"><span>Look ahead</span><input id="fLead" type="range" min="1" max="50" step="1"><output id="fLeadOut" class="num"></output></label>
+      <div class="row"><span>Subject</span><span class="trio"><input id="tX" type="number" step="0.1" aria-label="Subject x"><input id="tY" type="number" step="0.1" aria-label="Subject height"><input id="tZ" type="number" step="0.1" aria-label="Subject z"></span></div>
+    </section>
+    <section class="grp">
+      <h2>Height <span class="h2note" id="heightNote"></span><button id="heightLevel" class="mini" data-cmd="flatten_curve" data-args='{"track":"height"}' title="One level for the whole loop">Level</button></h2>
+      <div class="row"><span>Measured</span>
+        <div class="seg" id="heightMode" role="group" aria-label="How height is measured">
+          <button data-mode="aboveGround" title="Height above the ground under the path">Above ground</button>
+          <button data-mode="absolute" title="A fixed level in the scene">Fixed level</button>
+        </div>
+      </div>
+      <label class="row"><span>Follow ground</span><input id="fSmooth" type="range" min="0" max="25" step="1"><output id="fSmoothOut" class="num"></output></label>
+    </section>
+    <section class="grp" id="selGroup">
+      <h2>Selection <span class="h2note" id="selTitle"></span><button id="selRemove" class="mini" data-cmd="remove_selected" disabled title="Remove (Delete)">Remove</button></h2>
+      <label class="row"><span id="selLa">—</span><input id="selA" type="number" step="0.1" disabled><em id="selUa"></em></label>
+      <label class="row"><span id="selLb">—</span><input id="selB" type="number" step="0.1" disabled><em id="selUb"></em></label>
+      <label class="row"><span id="selLc">—</span><input id="selC" type="number" step="0.05" disabled><em id="selUc"></em></label>
+    </section>
+  </aside>
+
+  <div id="transport" data-region="transport">
+    <div class="tgroup" id="tPath">
+      <button id="play" class="playbtn" data-cmd="toggle_play" title="Play or pause (Space)"><i class="ico"></i><span id="playText">Play</span></button>
+      <span id="timeNow" class="num time" data-fixed>0.00</span><span class="timeof">of</span><span id="timeAll" class="num time all" data-fixed>0.0 s</span>
+      <span id="frameNow" class="num readout frame" data-fixed></span>
+      <span class="chip loop" title="The path is a closed loop. It always plays round.">Loop</span>
+      <span class="grow"></span>
+      <span id="roClear" class="num readout" data-fixed title="Distance from the camera to the nearest solid thing"></span>
+      <span id="roSpeed" class="num readout" data-fixed title="How fast the camera moves here"></span>
+      <span id="roFps" class="num readout fps" data-fixed title="How fast the monitor is drawing"></span>
+      <button id="flyAgain" data-cmd="show" data-args='{"what":"fly"}' title="Fly the camera by hand: look around, add views, orbit something else, or record a flight (F)">Fly</button>
+    </div>
+    <div class="tgroup" id="tFly">
+      <button id="addView" class="primary" data-cmd="add_view" title="Add where the camera is now: a view the loop will pass through, or one more point of the loop there is (V)">Add view</button>
+      <button id="removeView" class="quiet" data-cmd="remove_view" title="Take out the last view; once there is a loop, the point that is selected">Remove</button>
+      <span id="flyState" class="readout wide" data-fixed></span>
+      <button id="orbitBtn" data-cmd="orbit_subject" title="Make the path a circle round what is in the middle of the picture, through where the camera is now">Orbit this</button>
+      <button id="recBtn" class="rec" data-cmd="toggle_record" title="Record a whole flight by hand, or stop and make the path from it (R)"><i></i><span id="recBtnText">Record a flight</span></button>
+      <span id="recClock" class="num time" data-fixed>0.0 s</span>
+      <span id="flySpeed" class="num readout" data-fixed title="Flying speed. The mouse wheel changes it."></span>
+      <label class="checkline" title="Stop at walls and the ground instead of passing through"><input type="checkbox" id="flyCollide" checked><span>Stop at surfaces</span></label>
+      <button id="backToPath" data-cmd="back_to_path" title="Leave fly mode (Esc)">Back to the path</button>
+    </div>
+  </div>
+
+  <section id="timeline" data-region="timeline">
+    <div class="tl-label ruler"><span class="unit">seconds</span></div>
+    <div class="tl-lane ruler" data-lane="ruler"><canvas></canvas></div>
+
+    <div class="tl-label" data-track="height"><b>Height</b><span id="subHeight" class="sub" data-fixed></span><span id="valHeight" class="val num" data-fixed></span></div>
+    <div class="tl-lane" data-lane="height"><canvas></canvas><i class="dot" data-moves></i></div>
+
+    <div class="tl-label" data-track="tilt"><b>Tilt</b><button id="editTilt" class="mini edit" data-cmd="convert_look" title="Turn the view into tilt and pan curves you can drag. The picture stays the same, and Undo brings the old look back.">edit</button><span id="subTilt" class="sub" data-fixed></span><span id="valTilt" class="val num" data-fixed></span></div>
+    <div class="tl-lane" data-lane="tilt"><canvas></canvas><i class="dot" data-moves></i></div>
+
+    <div class="tl-label" data-track="pan"><b>Pan</b><button id="editPan" class="mini edit" data-cmd="convert_look" title="Turn the view into tilt and pan curves you can drag. The picture stays the same, and Undo brings the old look back.">edit</button><span id="subPan" class="sub" data-fixed></span><span id="valPan" class="val num" data-fixed></span></div>
+    <div class="tl-lane" data-lane="pan"><canvas></canvas><i class="dot" data-moves></i></div>
+
+    <div class="tl-label slim" data-track="speed"><b>Speed</b><span class="val"></span><button id="addSlow" class="mini" data-cmd="add_slow_zone" title="Add a slow stretch at the playhead">+ slow</button></div>
+    <div class="tl-lane" data-lane="speed"><canvas></canvas></div>
+
+    <div class="tl-label slim" data-track="check"><b>Check</b><span id="valCheck" class="val" data-fixed></span></div>
+    <div class="tl-lane" data-lane="check"><canvas></canvas></div>
+
+    <div id="tlOver"><div id="playhead" data-moves><i></i></div></div>
+    <div id="tlVeil" hidden><span id="tlVeilText"></span></div>
+  </section>
+</div>
+
+<dialog id="exportDialog" aria-labelledby="exTitle">
+  <header><h1 id="exTitle">Export the loop</h1><button data-cmd="close_export" class="quiet" aria-label="Close">Close</button></header>
+  <div class="ex-body">
+    <div class="ex-video">
+      <video id="exVideo" loop muted playsinline controls hidden></video>
+      <div id="exPlaceholder">The finished video plays here.</div>
+    </div>
+    <div class="ex-side">
+      <div id="exSummary" class="num exline"></div>
+      <div id="exCheck" class="exline"></div>
+      <label id="exOverrideWrap" class="checkline exline"><input type="checkbox" id="exOverride"><span>Record anyway</span></label>
+      <div class="exline actions">
+        <button id="exStart" class="primary">Record the video</button>
+        <button id="exCancel" data-cmd="cancel_export">Cancel</button>
+      </div>
+      <div class="bar" id="exBar"><i id="exBarFill"></i></div>
+      <div id="exPhase" class="exline strong"></div>
+      <div id="exDetail" class="exline num"></div>
+      <div id="exSeam" class="exline"></div>
+      <ul id="exFiles" class="scroll"></ul>
+      <div class="exline session"><span id="exSession"></span><button id="exStopSession" class="quiet" data-cmd="stop_renderer">Stop the renderer</button></div>
+    </div>
+  </div>
+</dialog>
+
+<div id="boot"><div class="loadbox"><span id="bootText">Loading</span><div class="bar"><i id="bootBar"></i></div></div></div>
+<script type="module" src="/studio/main.mjs"></script>
+</body>
+</html>

@@ -62,6 +62,7 @@ splat-tools/
 │   │   └── ui.ts                 # Dual-view / Overlay + XZ minimap + landmark panel
 │   ├── flight/                   # @splat-tools/flight — /flight adapter (lazy chunk)
 │   │   └── ui.ts                 # .flight.json validator + Flight Studio host bridge
+│   ├── flight-cli/               # @splat-tools/flight-cli — Node recorder + local editors (formerly splat-flight)
 │   ├── inspect/                  # @splat-tools/inspect — /inspect (zero-WebGL lazy chunk)
 │   │   └── ui.ts                 # Instant PLY/SOG header, SH degree, bounds & opacity audit
 │   ├── sky/                      # /sky — Fix Sky dome + floater prune (lazy chunk)
@@ -189,6 +190,7 @@ GPU draw time from timestamp queries overstates the cost when frames queue up. T
    - Drop a local `.ply` or `.sog` into `tools.monroes.space` once → inspect in `/inspect` → align & export in `/merge` → open directly in `/flight` to author a `.flight.json` loop → hand `.flight.json` to `splat-flight record` or Splats Lab for high-res video encoding.
 4. **Graduated Migration Path for `splat-flight`:**
    - Phase A *(now)*: `/flight` route validates/previews `.flight.json` files and links to the live Bridge beta.
+   - Done 2026-12-23: the whole `splat-flight` repo now lives in `tools/flight-cli`; `splat-flight` paths in this document mean that folder.
    - Phase B *(next milestone)*: Move `splat-flight`'s pure `src/path/*`, `src/check/*`, `src/scene/*` and `studio/*` UI into `tools/flight` powered by `@splat-tools/viewer`, while `splat-flight`'s Node CLI imports the same pure modules (zero fork drift).
 
 ---

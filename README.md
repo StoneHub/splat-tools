@@ -11,6 +11,7 @@ See [docs/ARCHITECTURE_AND_UX_SPEC.md](docs/ARCHITECTURE_AND_UX_SPEC.md) for the
 - `packages/viewer` (`@splat-tools/viewer`): Consistent PlayCanvas/headless viewer adapter contract + 2D XZ minimap projection.
 - `tools/merge` (`@splat-tools/merge`): `/merge` v2 — Align & Merge workbench (lazy-loaded).
 - `tools/flight` (`@splat-tools/flight`): `/flight` — Flight Studio `.flight.json` validator & host bridge (lazy-loaded).
+- `tools/flight-cli` (`@splat-tools/flight-cli`): Node CLI and local editors that check a flight and record it frame by frame to MP4/WebM. Not part of the website bundle. See its [README](tools/flight-cli/README.md).
 - `tools/inspect` (`@splat-tools/inspect`): `/inspect` — Zero-WebGL PLY/SOG header & SH inspector (lazy-loaded).
 - `tools/play`: WebGPU Stage, Cloth and Squish with a shared NeDO runtime. Add `?perf=1` to `/play` or `/flight` for frame and sort timings, or `?aa=1` to force antialiasing on a high-density display.
 - `tools/colliders`: Edit a collision shell, patch glass or place shapes. Save to Tray, then pick Play or Flight under "Open in" in the Tray popover. Download the JSON to retain it after closing the page.

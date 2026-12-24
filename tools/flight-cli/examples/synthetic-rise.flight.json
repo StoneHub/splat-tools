@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "synthetic-rise",
+  "duration": 16,
+  "fov": [[0, 50], [0.5, 62]],
+  "track": { "circle": { "center": [0, 0], "radius": 7, "startDeg": 0, "clockwise": true } },
+  "height": { "mode": "absolute", "profile": [[0, 4.5], [0.5, 6.5]] },
+  "look": { "mode": "keys", "keys": [
+    { "s": 0, "target": [3, 2, 0] }, { "s": 0.25, "target": [-0.5, 1, 0] },
+    { "s": 0.5, "target": [-4, 3.2, 0] }, { "s": 0.75, "target": [-0.5, 1, 0] }
+  ] },
+  "speed": { "mode": "constant", "slow": [{ "from": 0.9, "to": 0.1, "factor": 0.7 }] }
+}
