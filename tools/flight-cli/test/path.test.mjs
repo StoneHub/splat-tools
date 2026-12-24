@@ -221,29 +221,30 @@ test('look.pan turns the view away from the direction of travel, to the right wh
 });
 
 test('a flight without look.pan compiles to the poses it always did', () => {
-  // Pose lists recorded before look.pan existed (sha-256 of the float64 bytes of every p, t and fov, first 16 hex
-  // digits), compiled against the synthetic scene. Adding pan must not change one bit of a flight that has none.
-  const digest = c => { const nums = []; for (const q of c.poses()) nums.push(...q.p, ...q.t, q.fov); return createHash('sha256').update(Buffer.from(new Float64Array(nums).buffer)).digest('hex').slice(0, 16); };
+  // Pose lists recorded before look.pan existed (sha-256 of every p, t and fov in billionths, first 16 hex digits),
+  // compiled against the synthetic scene. Adding pan must not move a flight that has none. Rounded, because Math.pow
+  // differs in its last bit between Node versions.
+  const digest = c => { const nums = []; for (const q of c.poses()) nums.push(...q.p, ...q.t, q.fov); return createHash('sha256').update(Buffer.from(new Float64Array(nums.map(v => Math.round(v * 1e9) + 0)).buffer)).digest('hex').slice(0, 16); };
   const example = name => JSON.parse(readFileSync(path.join(root, 'examples', `${name}.flight.json`), 'utf8'));
   const RECORDED = {
-    'belle-view-falls': [390, 'af0c990c0802538d', [0.1, [2.335816377527962, -1.9584, 0.5173778689434434, 4, -0.25, -3.5, 72]]],
-    'sr22-orbit': [360, '589b2d017ccfa0b8', [0.55, [-4.7160332384895565, 1.8963999999999999, -5.440499103341688, 0, 0.25, 0, 48]]],
-    'synthetic-orbit': [360, '983164d396d5ceec', [0.1, [7.854101966249685, 5, -3.526711513754839, 3, 1, 0, 55]]],
-    'synthetic-rise': [480, 'be54cb87f12dd72b', [0.55, [-6.613767767758839, 6.437083316577416, -2.2930494792206884, -3.779791608020958, 2.976262181155961, 0, 61.6224998994645]]],
-    'synthetic-under-deck': [600, '10eef75d9ea6fbde', [0.1, [-3.987934813870935, 1.1, -1.2388183740143937, -4.028378954885351, -0.6833551447353885, 1.6148598560073781, 60]]],   // the one that looks "ahead"
+    'belle-view-falls': [390, '716ae96ee8a65ba4', [0.1, [2.335816377527962, -1.9584, 0.5173778689434434, 4, -0.25, -3.5, 72]]],
+    'sr22-orbit': [360, '5fcc7457a386f022', [0.55, [-4.7160332384895565, 1.8963999999999999, -5.440499103341688, 0, 0.25, 0, 48]]],
+    'synthetic-orbit': [360, '6b39ec3ba0186b14', [0.1, [7.854101966249685, 5, -3.526711513754839, 3, 1, 0, 55]]],
+    'synthetic-rise': [480, 'eb645400a36dcc96', [0.55, [-6.613767767758839, 6.437083316577416, -2.2930494792206884, -3.779791608020958, 2.976262181155961, 0, 61.6224998994645]]],
+    'synthetic-under-deck': [600, '739cb73516e713ed', [0.1, [-3.987934813870935, 1.1, -1.2388183740143937, -4.028378954885351, -0.6833551447353885, 1.6148598560073781, 60]]],   // the one that looks "ahead"
   };
   for (const [name, [frames, sha, [u, pose]]] of Object.entries(RECORDED)) {
     const flight = example(name), c = compileFlight(flight, scene), q = c.pose(u);
     assert.equal(JSON.stringify(flight).includes('"pan"'), false, `${name} has no pan`);
     assert.equal(c.frames, frames);
-    assert.deepEqual([...q.p, ...q.t, q.fov], pose, `${name}: pose at u ${u}`);
+    [...q.p, ...q.t, q.fov].forEach((v, i) => near(v, pose[i], 1e-9, `${name}: pose at u ${u}, value ${i}`));
     assert.equal(digest(c), sha, `${name}: the pose list is not the one recorded before look.pan was added`);
   }
   // the same for "ahead" flights with a pitch profile, a slow zone, a circle track and the default look
   const VARIANTS = [
-    [{}, 'e89be46cf968ed73'],
-    [{ height: { mode: 'absolute', profile: [[0.1, 2], [0.6, 4]] }, look: { mode: 'ahead', lead: 0.07, pitch: [[0, -5], [0.5, -25]] }, speed: { slow: [{ from: 0.9, to: 0.2, factor: 0.5 }] } }, '24c726a3af282616'],
-    [{ look: undefined, track: { circle: { center: [1, 2], radius: 5, clockwise: true } } }, 'e4fc83f2b54529e8'],
+    [{}, '5ad837c70d00da3d'],
+    [{ height: { mode: 'absolute', profile: [[0.1, 2], [0.6, 4]] }, look: { mode: 'ahead', lead: 0.07, pitch: [[0, -5], [0.5, -25]] }, speed: { slow: [{ from: 0.9, to: 0.2, factor: 0.5 }] } }, 'ac0e964a0297bbac'],
+    [{ look: undefined, track: { circle: { center: [1, 2], radius: 5, clockwise: true } } }, '8fd10900e1aa84f4'],
   ];
   for (const [over, sha] of VARIANTS) assert.equal(digest(compileFlight(base(over), scene)), sha, `base(${JSON.stringify(over)})`);
   // and pan 0, as a number, is the flight without pan to the last bit
