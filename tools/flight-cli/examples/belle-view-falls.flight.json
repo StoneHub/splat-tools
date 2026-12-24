@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "belle-view-falls",
+  "_note": "Slow ellipse on the basin floor in front of the waterfall, looking at the middle of the falling water. The near side (s 0.25) pushes in, the far side (s 0.75) pulls back to show lip, veil and splash pool.",
+  "duration": 13,
+  "fps": 30,
+  "size": [1600, 1000],
+  "fov": 72,
+  "track": {
+    "points": [[2.2, 1.18], [2.35, 0.62], [2.06, -0.05], [1.44, -0.57], [0.73, -0.73], [0.2, -0.48], [0.05, 0.08], [0.34, 0.75], [0.96, 1.27], [1.67, 1.43]],
+    "closed": true
+  },
+  "height": { "mode": "absolute", "value": -1.9, "profile": [[0, -2.0], [0.25, -1.8], [0.5, -1.6], [0.75, -1.8]] },
+  "look": { "mode": "subject", "target": [4.0, -0.25, -3.5] }
+}

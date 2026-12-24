@@ -1,0 +1,23 @@
+{
+  "name": "@splat-tools/flight-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Draw a camera path through a Gaussian splat on a map, check it from numbers, and record a seamless loop.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "bin": {
+    "flight": "bin/flight.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@playcanvas/splat-transform": "^2.7.1",
+    "@playcanvas/supersplat-viewer": "^1.23.1",
+    "playwright-core": "^1.60.0",
+    "sharp": "^0.34.5"
+  }
+}

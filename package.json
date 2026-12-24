@@ -15,7 +15,8 @@
     "dev": "npm run dev --workspace=@splat-tools/hub",
     "build": "npm run typecheck && npm run build --workspace=@splat-tools/hub",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "npm run test:flight-cli && vitest run",
+    "test:flight-cli": "npm test --workspace=@splat-tools/flight-cli",
     "test:watch": "vitest",
     "size": "node scripts/check-bundle-size.mjs"
   },

@@ -1,0 +1,170 @@
+<!doctype html>
+<!--
+  A bare harness for the studio's 3D overview: the live monitor, the overview over it, and the first editor's app
+  (flight, undo, check) with nothing else. For shaping a path in 3D without the rest of the studio.
+
+    node bin/flight.mjs studio out/scenes/<scene> --port 4502 --no-open      then open http://127.0.0.1:4502/studio/overviewtest.html
+
+  Query: flight=falls | sr22 | file    which flight to open: a copy of examples/belle-view-falls.flight.json, of
+                                       examples/sr22-orbit.flight.json, or the file the server was started with.
+                                       Default: the example that belongs to the scene, else the file.
+         save=1                        let edits be saved to the server's flight file (off by default: nothing is written)
+         inset=0   occlusion=0   ratio=1.5   still=2   pixels=1.75   renderer=webgl|webgpu   (the monitor's options, as flytest.html)
+  For scripts: window.overviewtest = { app, monitor, overview, scene, ready, error }.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview test</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #0b0d10; color: #e8e8e8; font: 12px/1.45 system-ui, -apple-system, sans-serif; }
+  #bar { position: fixed; left: 0; right: 0; top: 0; height: 38px; display: flex; gap: 6px; align-items: center; padding: 0 10px; box-sizing: border-box; background: #14181e; border-bottom: 1px solid #262c35; white-space: nowrap; overflow: hidden; }
+  #stage { position: fixed; left: 0; right: 0; top: 38px; bottom: 0; }
+  #monitor, #over { position: absolute; }
+  #monitor { inset: 0; }
+  button { font: inherit; color: #e8e8e8; background: #252b34; border: 1px solid #39414d; border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+  button:hover { background: #2f3742; }
+  button:focus-visible { outline: 2px solid #6cf; outline-offset: 1px; }
+  button[aria-pressed="true"] { background: #2b5d94; border-color: #4da3ff; }
+  button:disabled { opacity: .4; cursor: default; }
+  .sep { width: 1px; height: 18px; background: #39414d; margin: 0 4px; }
+  #read { margin-left: auto; color: #9aa7b5; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+  #check b { font-weight: 600; }
+  #note { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 10px 14px; background: rgba(0, 0, 0, .7); border-radius: 8px; color: #fc6; max-width: 60ch; text-align: center; white-space: pre-wrap; }
+  #note:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="b-over" type="button" aria-pressed="true" title="The 3D overview, or the flight camera's own view">Overview</button>
+  <button id="b-path" type="button">Frame path</button>
+  <button id="b-scene" type="button">Frame scene</button>
+  <button id="b-pan" type="button" aria-pressed="false" title="What a plain drag on empty space does">Pan</button>
+  <button id="b-inset" type="button" aria-pressed="true">Camera view</button>
+  <span class="sep"></span>
+  <button id="b-play" type="button" aria-pressed="false">Play</button>
+  <button id="b-undo" type="button">Undo</button>
+  <button id="b-redo" type="button">Redo</button>
+  <span id="check"></span>
+  <span id="read"></span>
+</div>
+<div id="stage"><div id="monitor"></div><div id="over"></div></div>
+<div id="note" role="status">Loading…</div>
+<script type="module">
+import { api } from '../editor/api.mjs';
+import { createApp } from '../editor/app.mjs';
+import { createChecker, loadScenePack } from '../editor/engine.mjs';
+import { hasTrack, newFlight } from '../editor/flightdoc.mjs';
+import { frac } from '../editor/geom.mjs';
+import { createMonitor } from './monitor.mjs';
+import { createOverview } from './overview.mjs';
+import { pictureRect } from './overviewmath.mjs';
+
+// Copies of the two example flights (examples/*.flight.json are not served by the studio server).
+const EXAMPLES = {
+  falls: {
+    version: 1, name: 'belle-view-falls', duration: 13, fps: 30, size: [1600, 1000], fov: 72,
+    track: { points: [[2.2, 1.18], [2.35, 0.62], [2.06, -0.05], [1.44, -0.57], [0.73, -0.73], [0.2, -0.48], [0.05, 0.08], [0.34, 0.75], [0.96, 1.27], [1.67, 1.43]], closed: true },
+    height: { mode: 'absolute', value: -1.9, profile: [[0, -2.0], [0.25, -1.8], [0.5, -1.6], [0.75, -1.8]] },
+    look: { mode: 'subject', target: [4.0, -0.25, -3.5] },
+  },
+  sr22: {
+    version: 1, name: 'sr22-orbit', duration: 12, fov: 48,
+    track: { circle: { center: [0, 0], radius: 7.2, startDeg: 67.08, clockwise: false } },
+    height: { mode: 'absolute', value: 2.0, profile: [[0, 2.0], [0.25, 2.35], [0.5, 2.0], [0.75, 1.65]] },
+    look: { mode: 'subject', target: [0, 0.25, 0] }, emptyBackground: true,
+  },
+};
+const $ = id => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+const T = window.overviewtest = { app: null, monitor: null, overview: null, scene: null, ready: false, error: null };
+
+try {
+  const state = await api.state();
+  const pack = await loadScenePack(({ text, share }) => { $('note').textContent = `${text} ${Math.round(share * 100)}%`; });
+  $('note').textContent = 'Preparing…';
+  const checker = createChecker(pack.meta, pack.occ, pack.ground);
+  pack.scene.distanceField();
+  const canSave = q.get('save') === '1';
+  const file = state.file;
+  const app = createApp({
+    pack, checker: { ready: checker.ready, check: checker.check, tint() {} }, file,
+    api: canSave ? api : { ...api, saveFlight: async () => ({ path: file.path, name: file.name }) },      // by default nothing is written
+  });
+  const which = q.get('flight') ?? ({ 'belle-view-falls': 'falls', 'sr-22': 'sr22' }[pack.meta.name] ?? 'file');
+  const doc = EXAMPLES[which] ? structuredClone(EXAMPLES[which]) : file.exists && file.flight && !file.problem ? file.flight
+    : newFlight({ name: file.name, scale: pack.scene.scale, unitsPerMeter: pack.meta.unitsPerMeter });
+  app.open(doc, { saved: !EXAMPLES[which] && file.exists });
+
+  const size = () => app.compiled?.size ?? app.doc?.size ?? [1600, 1000];
+  const num = k => Number(q.get(k)) || undefined;
+  const monitor = createMonitor({
+    el: $('monitor'), splat: state.splat, aspect: size()[0] / size()[1], renderer: q.get('renderer') ?? 'webgl',
+    pixelRatio: { moving: num('ratio'), still: num('still'), movingPixels: num('pixels') ? num('pixels') * 1e6 : undefined },
+  });
+  const overview = createOverview({ monitor, app, el: $('over'), inset: q.get('inset') !== '0', occlusion: q.get('occlusion') !== '0' });
+  Object.assign(T, { app, monitor, overview, scene: pack.scene });
+
+  // the overlay sits exactly over the monitor's picture (the largest box of the flight's aspect, centred)
+  const fit = () => {
+    const s = $('stage'), r = pictureRect(s.clientWidth, s.clientHeight, monitor.aspect);
+    Object.assign($('over').style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
+  };
+  fit();
+  new ResizeObserver(fit).observe($('stage'));
+
+  // when the overview is off, the monitor shows the flight camera's view (as the studio page does)
+  const showPath = () => { if (app.compiled) monitor.setPose(app.compiled.pose(app.u)); };
+  app.on('u doc', showPath);
+  app.on('doc', () => { const a = size()[0] / size()[1]; if (Math.abs(a - monitor.aspect) > 1e-9) { monitor.setAspect(a); fit(); } });
+
+  // playback
+  let t0 = 0, u0 = 0;
+  const step = now => { if (!app.playing || !app.compiled) return; app.setU(frac(u0 + (now - t0) / 1000 / app.doc.duration)); requestAnimationFrame(step); };
+  app.on('play', () => { $('b-play').setAttribute('aria-pressed', String(app.playing)); $('b-play').textContent = app.playing ? 'Pause' : 'Play'; if (app.playing) { t0 = performance.now(); u0 = app.u; requestAnimationFrame(step); } });
+  app.on('doc', () => { if (app.playing) { t0 = performance.now(); u0 = app.u; } });
+
+  // the bar
+  const press = (id, on) => $(id).setAttribute('aria-pressed', String(on));
+  $('b-over').onclick = () => { if (overview.active) overview.stop(); else overview.start(); press('b-over', overview.active); };
+  $('b-path').onclick = () => overview.frame('path');
+  $('b-scene').onclick = () => overview.frame('scene');
+  $('b-pan').onclick = () => { overview.dragMode = overview.dragMode === 'pan' ? 'orbit' : 'pan'; press('b-pan', overview.dragMode === 'pan'); };
+  $('b-inset').onclick = () => { overview.inset.visible = !overview.inset.visible; press('b-inset', overview.inset.visible); };
+  $('b-play').onclick = () => app.setPlaying(!app.playing);
+  $('b-undo').onclick = () => app.undo();
+  $('b-redo').onclick = () => app.redo();
+  const history = () => { $('b-undo').disabled = !app.canUndo(); $('b-redo').disabled = !app.canRedo(); };
+  app.on('history', history); history();
+  app.on('report', () => {
+    const r = app.report, f = r?.failures?.length ?? 0, w = r?.warnings?.length ?? 0;
+    $('check').innerHTML = app.checkError ? '<b style="color:#ff4d4f">The check failed</b>' : !r ? '' :
+      `<b style="color:${f ? '#ff4d4f' : w ? '#ffb020' : '#3ddc84'}">${f ? `${f} problem${f > 1 ? 's' : ''}` : w ? `${w} warning${w > 1 ? 's' : ''}` : 'The check passes'}</b>${f && w ? `, ${w} warning${w > 1 ? 's' : ''}` : ''}`;
+  });
+  window.addEventListener('keydown', e => {
+    const mod = e.metaKey || e.ctrlKey, key = e.key.toLowerCase();
+    if (mod && key === 'z') { e.preventDefault(); if (e.shiftKey) app.redo(); else app.undo(); }
+    else if (mod && key === 'y') { e.preventDefault(); app.redo(); }
+    else if (!mod && e.code === 'Space') { e.preventDefault(); document.activeElement?.blur?.(); app.setPlaying(!app.playing); }
+    else if (!mod && key === 'f') overview.frame(e.shiftKey ? 'scene' : 'path');
+  });
+  setInterval(() => {
+    const s = monitor.stats(), c = overview.camera;
+    $('read').textContent = `${monitor.status === 'ready' ? `${s.drawing ? s.fps.toFixed(0) : 'idle'} fps · ${s.canvas[0]}×${s.canvas[1]}` : monitor.status}` +
+      (c ? ` · orbit ${c.yaw.toFixed(0)}° ${c.pitch.toFixed(0)}° at ${c.distance.toFixed(2)}` : '') + ` · inset ${overview.inset.mode}` + (canSave ? '' : ' · not saving');
+  }, 250);
+
+  monitor.on('progress', p => { $('note').textContent = `Loading the splat… ${Math.round(Number(p) || 0)}%`; });
+  monitor.on('error', () => { $('note').textContent = ''; });
+  overview.start();
+  await monitor.ready.then(() => { $('note').textContent = ''; }, () => { $('note').textContent = ''; });
+  T.ready = true;
+} catch (e) {
+  console.error(e);
+  T.error = String(e?.message ?? e);
+  $('note').textContent = `The harness could not start.\n${T.error}`;
+}
+</script>
+</body>
+</html>
